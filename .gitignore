@@ -1,0 +1,15 @@
+.env
+.env.*
+!.env.example
+.DS_Store
+
+# Rust build output
+/backend/target/
+
+# Frontend dependencies and generated build output
+/frontend/node_modules/
+/frontend/dist/
+/frontend/.vite/
+
+# Local browser-test artifacts
+/.playwright-mcp/

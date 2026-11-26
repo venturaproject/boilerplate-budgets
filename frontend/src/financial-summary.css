@@ -1,0 +1,24 @@
+.bo-financial-summary{--bo-chart-grid:#e4e4e7;--bo-chart-label:#71717a;--bo-chart-income:#059669;--bo-chart-expense:#e11d48}
+.bo-shell[data-theme="dark"] .bo-financial-summary{--bo-chart-grid:#353943;--bo-chart-label:#a1a5b0;--bo-chart-income:#34d399;--bo-chart-expense:#fb7185}
+.bo-shell[data-theme="dark"] .bo-financial-summary>div{border-color:#353943;background:#181a20;color:#ececf0}
+.bo-shell[data-theme="dark"] .bo-financial-summary .text-zinc-950,
+.bo-shell[data-theme="dark"] .bo-financial-summary .text-zinc-900,
+.bo-shell[data-theme="dark"] .bo-financial-summary .text-zinc-800,
+.bo-shell[data-theme="dark"] .bo-financial-summary .text-zinc-700{color:#ececf0}
+.bo-shell[data-theme="dark"] .bo-financial-summary .text-zinc-600,
+.bo-shell[data-theme="dark"] .bo-financial-summary .text-zinc-500,
+.bo-shell[data-theme="dark"] .bo-financial-summary .text-zinc-400{color:#a1a5b0}
+.bo-shell[data-theme="dark"] .bo-financial-summary .bg-zinc-50,
+.bo-shell[data-theme="dark"] .bo-financial-summary .bg-zinc-100{background:#22252c}
+.bo-shell[data-theme="dark"] .bo-financial-summary button:hover{background:#292c34}
+.bo-shell[data-theme="dark"] .bo-financial-summary .bg-emerald-50{background:#102b22}
+.bo-shell[data-theme="dark"] .bo-financial-summary .text-emerald-800{color:#a7f3d0}
+.bo-shell[data-theme="dark"] .bo-financial-summary .bg-amber-50{background:#332612}
+.bo-shell[data-theme="dark"] .bo-financial-summary .text-amber-800{color:#fcd34d}
+.bo-shell[data-theme="dark"] .bo-financial-summary .bg-rose-50{background:#351b24}
+.bo-shell[data-theme="dark"] .bo-financial-summary .text-rose-800{color:#fda4af}
+.bo-shell[data-theme="dark"] .bo-financial-summary .bg-violet-50{background:#282333}
+.bo-shell[data-theme="dark"] .bo-financial-summary .text-violet-700{color:#c4b5fd}
+.bo-shell[data-theme="dark"] .bo-financial-summary .text-violet-950{color:#ede9fe}
+.bo-shell[data-theme="dark"] .bo-financial-summary [role="tooltip"]{border-color:#414550;background:#22252c;color:#ececf0}
+.bo-shell[data-theme="dark"] .bo-financial-summary [role="tooltip"] .text-zinc-500{color:#a1a5b0}

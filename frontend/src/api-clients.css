@@ -1,0 +1,44 @@
+.bo-api-users-table {
+  min-width: 900px;
+  table-layout: fixed;
+  border-collapse: collapse;
+  text-align: left;
+}
+
+.bo-api-users-table th,
+.bo-api-users-table td {
+  overflow: hidden;
+}
+
+.bo-api-users-table th {
+  white-space: nowrap;
+}
+
+.bo-api-users-table th:nth-child(1) { width: 17%; }
+.bo-api-users-table th:nth-child(2) { width: 19%; }
+.bo-api-users-table th:nth-child(3) { width: 27%; }
+.bo-api-users-table th:nth-child(4) { width: 12%; }
+.bo-api-users-table th:nth-child(5) { width: 17%; }
+.bo-api-users-table th:nth-child(6) { width: 8%; }
+
+.bo-api-users-table td {
+  vertical-align: middle;
+}
+
+.bo-api-users-table td:nth-child(2) {
+  overflow-wrap: anywhere;
+}
+
+.bo-api-users-table td:nth-child(3) {
+  white-space: normal;
+}
+
+.bo-api-users-table td:nth-child(6) {
+  text-align: right;
+}
+
+@media (max-width: 800px) {
+  .bo-api-users-table {
+    min-width: 900px;
+  }
+}

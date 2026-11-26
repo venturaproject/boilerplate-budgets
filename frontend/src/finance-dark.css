@@ -1,0 +1,157 @@
+.bo-shell[data-theme="dark"] .embedded-finance-shell{color:#d8dae1}
+.bo-shell[data-theme="dark"] .embedded-finance-shell .budget-content{color:#d8dae1}
+.bo-shell[data-theme="dark"] .embedded-finance-shell .text-zinc-950,
+.bo-shell[data-theme="dark"] .embedded-finance-shell .text-zinc-900,
+.bo-shell[data-theme="dark"] .embedded-finance-shell .text-zinc-800,
+.bo-shell[data-theme="dark"] .embedded-finance-shell .text-zinc-700{color:#ececf0}
+.bo-shell[data-theme="dark"] .embedded-finance-shell .text-zinc-600,
+.bo-shell[data-theme="dark"] .embedded-finance-shell .text-zinc-500,
+.bo-shell[data-theme="dark"] .embedded-finance-shell .text-zinc-400{color:#a1a5b0}
+.bo-shell[data-theme="dark"] .embedded-finance-shell .page-heading h1,
+.bo-shell[data-theme="dark"] .embedded-finance-shell .section-heading h2,
+.bo-shell[data-theme="dark"] .embedded-finance-shell .budget-card h2,
+.bo-shell[data-theme="dark"] .embedded-finance-shell .category-name b,
+.bo-shell[data-theme="dark"] .embedded-finance-shell .managed-category-name b,
+.bo-shell[data-theme="dark"] .embedded-finance-shell .account-balance-name b{color:#ececf0}
+.bo-shell[data-theme="dark"] .embedded-finance-shell .subtitle,
+.bo-shell[data-theme="dark"] .embedded-finance-shell .eyebrow,
+.bo-shell[data-theme="dark"] .embedded-finance-shell .muted,
+.bo-shell[data-theme="dark"] .embedded-finance-shell .section-heading p,
+.bo-shell[data-theme="dark"] .embedded-finance-shell .card-top,
+.bo-shell[data-theme="dark"] .embedded-finance-shell .category-row,
+.bo-shell[data-theme="dark"] .embedded-finance-shell .managed-category-type,
+.bo-shell[data-theme="dark"] .embedded-finance-shell .account-balance-name small{color:#a1a5b0}
+.bo-shell[data-theme="dark"] .embedded-finance-shell .month-switch .month-current,
+.bo-shell[data-theme="dark"] .embedded-finance-shell .month-switch .icon-button,
+.bo-shell[data-theme="dark"] .embedded-finance-shell .month-switch .today-button,
+.bo-shell[data-theme="dark"] .embedded-finance-shell .secondary-button,
+.bo-shell[data-theme="dark"] .embedded-finance-shell .icon-button,
+.bo-shell[data-theme="dark"] .embedded-finance-shell .planned-value,
+.bo-shell[data-theme="dark"] .embedded-finance-shell .add-row{
+  border-color:#353943;background:#181a20;color:#d8dae1
+}
+.bo-shell[data-theme="dark"] .embedded-finance-shell .month-switch .icon-button:hover,
+.bo-shell[data-theme="dark"] .embedded-finance-shell .month-switch .today-button:hover,
+.bo-shell[data-theme="dark"] .embedded-finance-shell .secondary-button:hover,
+.bo-shell[data-theme="dark"] .embedded-finance-shell .icon-button:hover,
+.bo-shell[data-theme="dark"] .embedded-finance-shell .add-row:hover{background:#292c34;color:#fff}
+.bo-shell[data-theme="dark"] .embedded-finance-shell .summary-card,
+.bo-shell[data-theme="dark"] .embedded-finance-shell .budget-card,
+.bo-shell[data-theme="dark"] .embedded-finance-shell .finance-editor-card{
+  border-color:#353943;background:#181a20;color:#d8dae1
+}
+.bo-shell[data-theme="dark"] .embedded-finance-shell .summary-card>strong,
+.bo-shell[data-theme="dark"] .embedded-finance-shell .table-footer b{color:#ececf0}
+.bo-shell[data-theme="dark"] .embedded-finance-shell .balance-note{background:#20252d;color:#c4b5fd}
+.bo-shell[data-theme="dark"] .embedded-finance-shell .mini-track,
+.bo-shell[data-theme="dark"] .embedded-finance-shell .progress-track{background:#30343d}
+.bo-shell[data-theme="dark"] .embedded-finance-shell .spent-value{color:#c4c7d0}
+.bo-shell[data-theme="dark"] .embedded-finance-shell .progress-track{background:#454a55}
+.bo-shell[data-theme="dark"] .embedded-finance-shell .table-head,
+.bo-shell[data-theme="dark"] .embedded-finance-shell .category-row,
+.bo-shell[data-theme="dark"] .embedded-finance-shell .table-footer,
+.bo-shell[data-theme="dark"] .embedded-finance-shell .managed-category-row,
+.bo-shell[data-theme="dark"] .embedded-finance-shell .account-balance-row,
+.bo-shell[data-theme="dark"] .embedded-finance-shell .recurring-row,
+.bo-shell[data-theme="dark"] .embedded-finance-shell .archived-item-row{border-color:#30343d}
+.bo-shell[data-theme="dark"] .embedded-finance-shell .table-head{color:#a1a5b0}
+.bo-shell[data-theme="dark"] .embedded-finance-shell .remaining{color:#a7f3d0}
+.bo-shell[data-theme="dark"] .embedded-finance-shell .remaining.over{color:#fda4af}
+.bo-shell[data-theme="dark"] .embedded-finance-shell .archived-items-panel{border-color:#353943;background:#1e2027;color:#d8dae1}
+.bo-shell[data-theme="dark"] .embedded-finance-shell .archived-items-panel h3,
+.bo-shell[data-theme="dark"] .embedded-finance-shell .archived-item-row{color:#d8dae1}
+.bo-shell[data-theme="dark"] .embedded-finance-shell .archived-category-badge{background:#2b2d34;color:#d4d4d8}
+.bo-shell[data-theme="dark"] .embedded-finance-shell .hint{border-color:#353943;background:#1e2027;color:#a1a5b0}
+.bo-shell[data-theme="dark"] .embedded-finance-shell .finance-form>label{color:#d8dae1}
+.bo-shell[data-theme="dark"] .embedded-finance-shell .finance-form input:not([type=color]),
+.bo-shell[data-theme="dark"] .embedded-finance-shell .finance-form select,
+.bo-shell[data-theme="dark"] .embedded-finance-shell .shadcn-date-trigger,
+.bo-shell[data-theme="dark"] .embedded-finance-shell .finance-form textarea{
+  border-color:#414550;background:#181a20;color:#ececf0
+}
+.bo-shell[data-theme="dark"] .embedded-finance-shell .finance-form input::placeholder,
+.bo-shell[data-theme="dark"] .embedded-finance-shell .finance-form textarea::placeholder{color:#858b98}
+.bo-shell[data-theme="dark"] .embedded-finance-shell .finance-confirmation{border-color:#414550;background:#22252c;color:#ececf0}
+.bo-shell[data-theme="dark"] .embedded-finance-shell .finance-form-error{border-color:#66313e;background:#351b24;color:#fda4af}
+.bo-shell[data-theme="dark"] .embedded-finance-shell .shadcn-calendar{border-color:#353943;background:#181a20;color:#ececf0}
+.bo-shell[data-theme="dark"] .copy-plan-dialog{border-color:#353943;background:#181a20;color:#ececf0}
+.bo-shell[data-theme="dark"] .copy-plan-dialog-heading,
+.bo-shell[data-theme="dark"] .copy-plan-total{border-color:#353943}
+.bo-shell[data-theme="dark"] .copy-plan-dialog-heading p,
+.bo-shell[data-theme="dark"] .copy-plan-empty{color:#a1a5b0}
+.bo-shell[data-theme="dark"] .copy-plan-total{background:#22252c}
+.bo-shell[data-theme="dark"] .copy-plan-warning{background:#22252c;color:#c4c7d0}
+.bo-shell[data-theme="dark"] .copy-plan-dialog-error{color:#fda4af}
+
+.bo-shell[data-theme="dark"] .bo-financial-reports .text-zinc-950,
+.bo-shell[data-theme="dark"] .bo-financial-reports .text-zinc-900,
+.bo-shell[data-theme="dark"] .bo-financial-reports .text-zinc-800,
+.bo-shell[data-theme="dark"] .bo-financial-reports .text-zinc-700{color:#ececf0}
+.bo-shell[data-theme="dark"] .bo-financial-reports .text-zinc-600,
+.bo-shell[data-theme="dark"] .bo-financial-reports .text-zinc-500,
+.bo-shell[data-theme="dark"] .bo-financial-reports .text-zinc-400{color:#a1a5b0}
+.bo-shell[data-theme="dark"] .bo-financial-reports .bg-white,
+.bo-shell[data-theme="dark"] .embedded-finance-shell .bg-white{background:#181a20}
+.bo-shell[data-theme="dark"] .bo-financial-reports .border-zinc-200,
+.bo-shell[data-theme="dark"] .embedded-finance-shell .border-zinc-200{border-color:#353943}
+.bo-shell[data-theme="dark"] .bo-financial-reports [class*="bg-zinc-50"],
+.bo-shell[data-theme="dark"] .embedded-finance-shell [class*="bg-zinc-50"]{background:#22252c}
+.bo-shell[data-theme="dark"] .bo-financial-reports [class*="bg-zinc-100"],
+.bo-shell[data-theme="dark"] .embedded-finance-shell [class*="bg-zinc-100"]{background:#30343d}
+.bo-shell[data-theme="dark"] .bo-financial-reports [class*="hover\\:bg-zinc-50"]:hover,
+.bo-shell[data-theme="dark"] .embedded-finance-shell [class*="hover\\:bg-zinc-50"]:hover{background:#292c34}
+.bo-shell[data-theme="dark"] .bo-financial-reports .bg-emerald-50{background:#102b22}
+.bo-shell[data-theme="dark"] .bo-financial-reports .text-emerald-700{color:#6ee7b7}
+.bo-shell[data-theme="dark"] .bo-financial-reports .bg-rose-50{background:#351b24}
+.bo-shell[data-theme="dark"] .bo-financial-reports .text-rose-700{color:#fda4af}
+.bo-shell[data-theme="dark"] .bo-financial-reports .bo-report-message,
+.bo-shell[data-theme="dark"] .bo-financial-reports [role="alert"]{border-color:#66313e;background:#351b24;color:#fda4af}
+.bo-shell[data-theme="dark"] .bo-financial-reports [role="status"]>div{border-color:#353943;background:#22252c}
+.bo-shell[data-theme="dark"] .embedded-finance-shell .relative.w-full.overflow-auto table{color:#d8dae1}
+.bo-shell[data-theme="dark"] .embedded-finance-shell table th{color:#a1a5b0}
+.bo-shell[data-theme="dark"] .embedded-finance-shell table tr{border-color:#353943}
+.bo-shell[data-theme="dark"] .embedded-finance-shell table tbody tr:hover{background:#22252c}
+
+:root[data-theme="dark"] [data-radix-popper-content-wrapper] [class*="bg-white"]{border-color:#353943;background:#181a20;color:#ececf0}
+:root[data-theme="dark"] [data-radix-popper-content-wrapper] [class*="text-zinc-900"],
+:root[data-theme="dark"] [data-radix-popper-content-wrapper] [class*="text-zinc-800"],
+:root[data-theme="dark"] [data-radix-popper-content-wrapper] [class*="text-zinc-700"]{color:#ececf0}
+:root[data-theme="dark"] [data-radix-popper-content-wrapper] [class*="text-zinc-500"],
+:root[data-theme="dark"] [data-radix-popper-content-wrapper] [class*="text-zinc-600"]{color:#a1a5b0}
+:root[data-theme="dark"] [data-radix-popper-content-wrapper] [class*="border-zinc-200"]{border-color:#353943}
+:root[data-theme="dark"] [data-radix-popper-content-wrapper] [class*="bg-zinc-50"]{background:#22252c}
+:root[data-theme="dark"] [data-radix-popper-content-wrapper] [class*="hover\\:bg-zinc-50"]:hover{background:#292c34}
+:root[data-theme="dark"] [data-radix-popper-content-wrapper]>div{border-color:#353943;background:#181a20;color:#ececf0}
+
+.bo-shell[data-theme="dark"] .bo-page .bg-white{background:#181a20}
+.bo-shell[data-theme="dark"] .bo-page .text-zinc-950,
+.bo-shell[data-theme="dark"] .bo-page .text-zinc-900,
+.bo-shell[data-theme="dark"] .bo-page .text-zinc-800,
+.bo-shell[data-theme="dark"] .bo-page .text-zinc-700{color:#ececf0}
+.bo-shell[data-theme="dark"] .bo-page .text-zinc-600,
+.bo-shell[data-theme="dark"] .bo-page .text-zinc-500,
+.bo-shell[data-theme="dark"] .bo-page .text-zinc-400{color:#a1a5b0}
+.bo-shell[data-theme="dark"] .bo-page [class*="border-zinc-200"]{border-color:#353943}
+.bo-shell[data-theme="dark"] .bo-page [class*="bg-zinc-50"]{background:#22252c}
+.bo-shell[data-theme="dark"] .bo-page [class*="bg-zinc-100"]{background:#30343d}
+.bo-shell[data-theme="dark"] .bo-page [class*="hover\\:bg-zinc-50"]:hover{background:#292c34}
+.bo-shell[data-theme="dark"] .bo-page [class*="hover\\:bg-zinc-100"]:hover{background:#30343d}
+.bo-shell[data-theme="dark"] .bo-page table tr{border-color:#353943}
+.bo-shell[data-theme="dark"] .bo-page table thead{background:#1e2027}
+.bo-shell[data-theme="dark"] .bo-page table th{color:#a1a5b0}
+.bo-shell[data-theme="dark"] .bo-page table tbody tr:hover{background:#22252c}
+.bo-shell[data-theme="dark"] .embedded-finance-shell .text-emerald-700{color:#6ee7b7}
+.bo-shell[data-theme="dark"] .embedded-finance-shell .text-red-700,
+.bo-shell[data-theme="dark"] .embedded-finance-shell .text-rose-700{color:#fda4af}
+
+.bo-badge svg{flex:none}
+.bo-badge[data-variant="success"]{border-color:#a7f3d0;background:#ecfdf5;color:#047857}
+.bo-badge[data-variant="muted"]{border-color:#e4e4e7;background:#f4f4f5;color:#52525b}
+.bo-badge[data-variant="warning"]{border-color:#fde68a;background:#fffbeb;color:#92400e}
+.bo-badge[data-variant="destructive"]{border-color:#fecdd3;background:#fff1f2;color:#be123c}
+.bo-shell[data-theme="dark"] .bo-badge[data-variant="outline"]{border-color:#414550;color:#d8dae1}
+.bo-shell[data-theme="dark"] .bo-badge[data-variant="secondary"]{border-color:#414550;background:#30343d;color:#d8dae1}
+.bo-shell[data-theme="dark"] .bo-badge[data-variant="success"]{border-color:#14543d;background:#123328;color:#86efac}
+.bo-shell[data-theme="dark"] .bo-badge[data-variant="muted"]{border-color:#414550;background:#292c34;color:#c4c7d0}
+.bo-shell[data-theme="dark"] .bo-badge[data-variant="warning"]{border-color:#70551c;background:#352b16;color:#fcd34d}
+.bo-shell[data-theme="dark"] .bo-badge[data-variant="destructive"]{border-color:#66313e;background:#351b24;color:#fda4af}

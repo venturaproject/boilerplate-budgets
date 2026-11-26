@@ -1,0 +1,397 @@
+/* Sidebar interaction follows Boilerplate Signature's collapsible navigation. */
+.bo-shell,
+.user-shell {
+  transition: background-color .18s ease;
+}
+
+.bo-sidebar-top,
+.sidebar-top {
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  gap: 5px;
+}
+
+.bo-sidebar-top .bo-brand,
+.sidebar-top .brand {
+  min-width: 0;
+  flex: 1;
+}
+
+.sidebar-top .brand {
+  padding: 0 7px 0 5px;
+  font-size: 19px;
+}
+
+.sidebar-toggle {
+  width: 32px;
+  height: 32px;
+  display: grid;
+  place-items: center;
+  flex: none;
+  border: 1px solid transparent;
+  border-radius: 6px;
+  background: transparent;
+  color: #656d79;
+  cursor: pointer;
+  transition: background .15s, border-color .15s, color .15s;
+}
+
+.sidebar-toggle svg {
+  width: 25px;
+  height: 25px;
+}
+
+.sidebar-toggle:hover {
+  border-color: #e4e4e7;
+  background: #f0f0f2;
+  color: #18181b;
+}
+
+.user-shell .sidebar {
+  gap: 15px;
+  padding: 18px 13px 12px;
+  transition: width .2s ease;
+}
+
+.user-shell .brand {
+  padding-bottom: 0;
+}
+
+.user-shell .workspace {
+  min-width: 0;
+}
+
+.user-nav {
+  display: grid;
+  align-content: start;
+  gap: 3px;
+}
+
+.user-nav .nav-label {
+  margin: 11px 10px 6px;
+}
+
+.user-nav .nav-item,
+.sidebar-bottom .nav-item {
+  width: 100%;
+  border: 0;
+  background: transparent;
+  text-align: left;
+  cursor: pointer;
+}
+
+.user-nav .nav-item:hover:not(:disabled),
+.sidebar-bottom .nav-item:hover:not(:disabled) {
+  background: #f7f7fa;
+}
+
+.user-nav .nav-item.selected {
+  background: #f0effb;
+  color: #5f55c7;
+}
+
+.user-nav .nav-item svg,
+.sidebar-bottom .nav-item svg {
+  flex: none;
+}
+
+.user-nav .nav-item:disabled,
+.sidebar-bottom .nav-item:disabled {
+  cursor: not-allowed;
+}
+
+.user-shell .sidebar-bottom {
+  width: 100%;
+}
+
+.user-profile {
+  min-width: 0;
+}
+
+.user-profile span {
+  min-width: 0;
+}
+
+.user-profile b,
+.user-profile small {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.user-header-actions {
+  display: flex;
+  align-items: center;
+  gap: 13px;
+}
+
+.bo-shell[data-sidebar-collapsed="true"] {
+  --sidebar-width: 72px;
+}
+
+.user-shell[data-sidebar-collapsed="true"] {
+  --sidebar-width: 72px;
+}
+
+.bo-shell[data-sidebar-collapsed="true"] .bo-sidebar {
+  width: 72px;
+  align-items: center;
+  gap: 18px;
+  padding-right: 8px;
+  padding-left: 8px;
+  transition: width .2s ease;
+}
+
+.bo-shell[data-sidebar-collapsed="true"] .bo-sidebar-top {
+  width: 100%;
+  flex-direction: column;
+  gap: 9px;
+}
+
+.bo-shell[data-sidebar-collapsed="true"] .bo-sidebar-top .bo-brand {
+  flex: none;
+  justify-content: center;
+  padding: 0;
+}
+
+.bo-shell[data-sidebar-collapsed="true"] .bo-brand > span:last-child,
+.bo-shell[data-sidebar-collapsed="true"] .bo-nav-group h2,
+.bo-shell[data-sidebar-collapsed="true"] .bo-nav-item > span,
+.bo-shell[data-sidebar-collapsed="true"] .bo-sidebar-account .bo-user-meta,
+.bo-shell[data-sidebar-collapsed="true"] .bo-sidebar-account > .bo-logout {
+  display: none;
+}
+
+.bo-shell[data-sidebar-collapsed="true"] .bo-sidebar-toggle {
+  width: 40px;
+}
+
+.bo-shell[data-sidebar-collapsed="true"] .bo-nav {
+  width: 100%;
+  gap: 12px;
+}
+
+.bo-shell[data-sidebar-collapsed="true"] .bo-nav-group {
+  justify-items: center;
+}
+
+.bo-shell[data-sidebar-collapsed="true"] .bo-nav-item {
+  width: 44px;
+  justify-content: center;
+  padding: 0;
+}
+
+.bo-shell[data-sidebar-collapsed="true"] .bo-sidebar-bottom {
+  width: 44px;
+  justify-content: center;
+  margin-top: auto;
+}
+
+.bo-shell[data-sidebar-collapsed="true"] .bo-sidebar-account {
+  width: 44px;
+  justify-content: center;
+  padding: 6px;
+}
+
+.bo-shell[data-sidebar-collapsed="true"] .bo-sidebar-account .bo-avatar {
+  margin: 0;
+}
+
+.user-shell[data-sidebar-collapsed="true"] .sidebar {
+  width: 72px;
+  align-items: center;
+  gap: 15px;
+  padding-right: 8px;
+  padding-left: 8px;
+}
+
+.user-shell[data-sidebar-collapsed="true"] .user-main {
+  margin-left: 72px;
+}
+
+.user-shell[data-sidebar-collapsed="true"] .sidebar-top {
+  width: 100%;
+  flex-direction: column;
+  gap: 9px;
+}
+
+.user-shell[data-sidebar-collapsed="true"] .sidebar-top .brand {
+  flex: none;
+  justify-content: center;
+  padding: 0;
+  font-size: 0;
+}
+
+.user-shell[data-sidebar-collapsed="true"] .brand > span:last-child,
+.user-shell[data-sidebar-collapsed="true"] .workspace span,
+.user-shell[data-sidebar-collapsed="true"] .workspace > svg,
+.user-shell[data-sidebar-collapsed="true"] .nav-label,
+.user-shell[data-sidebar-collapsed="true"] .nav-item > span,
+.user-shell[data-sidebar-collapsed="true"] .user-profile span,
+.user-shell[data-sidebar-collapsed="true"] .user-profile .logout-icon {
+  display: none;
+}
+
+.user-shell[data-sidebar-collapsed="true"] .workspace {
+  justify-content: center;
+  padding: 7px;
+}
+
+.user-shell[data-sidebar-collapsed="true"] .sidebar-toggle {
+  width: 40px;
+}
+
+.user-shell[data-sidebar-collapsed="true"] .user-nav {
+  width: 100%;
+  gap: 5px;
+}
+
+.user-shell[data-sidebar-collapsed="true"] .user-nav .nav-item,
+.user-shell[data-sidebar-collapsed="true"] .sidebar-bottom .nav-item {
+  width: 44px;
+  justify-content: center;
+  padding: 0;
+  font-size: 0;
+}
+
+.user-shell[data-sidebar-collapsed="true"] .user-profile {
+  width: 44px;
+  justify-content: center;
+  padding: 10px 0 0;
+}
+
+.user-shell[data-sidebar-collapsed="true"] .sidebar-bottom > .nav-item {
+  display: none;
+}
+
+.bo-shell[data-sidebar-collapsed="true"] .bo-nav-item[data-tooltip],
+.user-shell[data-sidebar-collapsed="true"] .nav-item[data-tooltip] {
+  position: relative;
+}
+
+.bo-shell[data-sidebar-collapsed="true"] .bo-nav-item[data-tooltip]::after,
+.user-shell[data-sidebar-collapsed="true"] .nav-item[data-tooltip]::after {
+  content: attr(data-tooltip);
+  position: absolute;
+  z-index: 20;
+  top: 50%;
+  left: calc(100% + 10px);
+  width: max-content;
+  max-width: 240px;
+  padding: 7px 10px;
+  border: 1px solid #3f3f46;
+  border-radius: 6px;
+  background: #18181b;
+  color: #fafafa;
+  box-shadow: 0 5px 16px #0003;
+  font-size: 11px;
+  font-weight: 500;
+  white-space: nowrap;
+  opacity: 0;
+  visibility: hidden;
+  pointer-events: none;
+  transform: translate(-4px, -50%);
+  transition: opacity .14s, transform .14s, visibility .14s;
+}
+
+.bo-shell[data-sidebar-collapsed="true"] .bo-nav-item[data-tooltip]:hover::after,
+.bo-shell[data-sidebar-collapsed="true"] .bo-nav-item[data-tooltip]:focus-visible::after,
+.user-shell[data-sidebar-collapsed="true"] .nav-item[data-tooltip]:hover::after,
+.user-shell[data-sidebar-collapsed="true"] .nav-item[data-tooltip]:focus-visible::after {
+  opacity: 1;
+  visibility: visible;
+  transform: translate(0, -50%);
+}
+
+@media (min-width: 641px) {
+  .bo-shell[data-sidebar-collapsed="true"] .bo-sidebar,
+  .user-shell[data-sidebar-collapsed="true"] .sidebar {
+    width: 72px;
+  }
+}
+
+@media (max-width: 640px) {
+  .sidebar-toggle {
+    display: none;
+  }
+
+  .user-shell[data-sidebar-collapsed="true"] .sidebar,
+  .user-shell .sidebar {
+    width: 62px;
+    padding: 15px 7px;
+  }
+
+  .user-shell[data-sidebar-collapsed="true"] .user-main,
+  .user-shell .user-main {
+    margin-left: 62px;
+  }
+
+  .user-shell .sidebar-top {
+    justify-content: center;
+  }
+
+  .user-shell .sidebar-top .brand {
+    flex: none;
+    justify-content: center;
+    padding: 0;
+    font-size: 0;
+  }
+
+  .user-shell .brand > span:last-child,
+  .user-shell .workspace span,
+  .user-shell .workspace > svg,
+  .user-shell .nav-label,
+  .user-shell .nav-item > span,
+  .user-shell .user-profile span,
+  .user-shell .user-profile .logout-icon {
+    display: none;
+  }
+
+  .user-shell .workspace {
+    justify-content: center;
+    padding: 7px;
+  }
+
+  .user-shell .user-nav .nav-item {
+    width: 44px;
+    justify-content: center;
+    padding: 0;
+    font-size: 0;
+  }
+
+  .user-shell .user-profile {
+    width: 44px;
+    justify-content: center;
+    padding: 10px 0 0;
+  }
+
+  .user-shell .sidebar-bottom > .nav-item {
+    display: none;
+  }
+
+  .user-header-actions {
+    gap: 7px;
+  }
+
+  .bo-shell[data-sidebar-collapsed="true"] .bo-sidebar {
+    width: 62px;
+    padding: 15px 7px;
+  }
+
+  .bo-shell[data-sidebar-collapsed="true"] .bo-main {
+    margin-left: 62px;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .bo-shell,
+  .user-shell,
+  .bo-sidebar,
+  .sidebar,
+  .sidebar-toggle,
+  .bo-nav-item[data-tooltip]::after,
+  .nav-item[data-tooltip]::after {
+    transition: none;
+  }
+}

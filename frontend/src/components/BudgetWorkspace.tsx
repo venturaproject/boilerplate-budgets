@@ -1,0 +1,679 @@
+import { Activity, Archive, ArrowDown, ArrowDownLeft, ArrowLeft, ArrowUp, ArrowUpDown, ArrowUpRight, CalendarDays, ChevronDown, ChevronLeft, ChevronRight, ChevronsLeft, ChevronsRight, CircleHelp, Copy, Download, EllipsisVertical, ListFilter, LogOut, Pencil, Plus, Search, Settings, Trash2, Wallet, X } from "lucide-react";
+import { flexRender, getCoreRowModel, getPaginationRowModel, getSortedRowModel, useReactTable, type ColumnDef, type RowSelectionState, type SortingState } from "@tanstack/react-table";
+import { keepPreviousData, useQuery } from "@tanstack/react-query";
+import { lazy, Suspense, useCallback, useEffect, useMemo, useState } from "react";
+import type { DateRange } from "react-day-picker";
+import type { Account, BudgetCategory, BudgetPlanLine, FinancialAccount, FinancialTransaction, RecurringTransaction, TransactionFilters } from "../types";
+import { useI18n, type MessageKey } from "../i18n";
+import { financeApi } from "../services/finance-api";
+import { LanguageSwitcher } from "./LanguageSwitcher";
+import { SidebarToggle, usePersistentSidebar } from "./SidebarControls";
+import { Button } from "./ui/button";
+import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "./ui/card";
+import { Input } from "./ui/input";
+import { Label } from "./ui/label";
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "./ui/select";
+import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "./ui/table";
+import { Popover, PopoverContent, PopoverTrigger } from "./ui/popover";
+import { NotificationCenter } from "./NotificationCenter";
+import { DataTable } from "./DataTable";
+import { DateRangeFilter } from "./DateRangeFilter";
+import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuSeparator, DropdownMenuTrigger } from "./ui/dropdown-menu";
+import { Badge } from "./ui/badge";
+import { Checkbox } from "./ui/checkbox";
+import { MonthSelector } from "./MonthSelector";
+import { RecurringTransactionsPanel } from "./RecurringTransactionsPanel";
+
+const DeferredFinancialSummary = lazy(() => import("./DeferredFinancialSummary").then((module) => ({ default: module.DeferredFinancialSummary })));
+const FinancialReports = lazy(() => import("./FinancialReports").then((module) => ({ default: module.FinancialReports })));
+
+export type FinanceView = "all" | "budgets" | "categories" | "movements" | "accounts" | "reports";
+
+function dateFromIso(value: string): Date | undefined {
+  if (!value) return undefined;
+  const [year, month, day] = value.split("-").map(Number);
+  return new Date(year, month - 1, day);
+}
+
+function isoFromDate(value: Date): string {
+  return `${value.getFullYear()}-${String(value.getMonth() + 1).padStart(2, "0")}-${String(value.getDate()).padStart(2, "0")}`;
+}
+
+interface BudgetWorkspaceProps {
+  account: Account;
+  categories: BudgetPlanLine[];
+  recurringTransactions: RecurringTransaction[];
+  accounts: FinancialAccount[];
+  archivedAccounts: FinancialAccount[];
+  archivedCategories: BudgetCategory[];
+  allCategories: BudgetCategory[];
+  transactionFilters: TransactionFilters;
+  onTransactionFiltersChange: (update: Partial<TransactionFilters>) => void;
+  onTransactionPageChange: (page: number) => void;
+  onOpenMovements: () => void;
+  incomeMinor: number;
+  expenseMinor: number;
+  currency: string;
+  month: Date;
+  onMoveMonth: (months: number) => void;
+  onAddCategory: () => void;
+  onEditCategory: (category: BudgetCategory) => void;
+  onArchiveCategory: (category: BudgetCategory) => void;
+  onRestoreCategory: (category: BudgetCategory) => Promise<void>;
+  onAddAccount: () => void;
+  onEditAccount: (account: FinancialAccount) => void;
+  onArchiveAccount: (account: FinancialAccount) => void;
+  onRestoreAccount: (account: FinancialAccount) => Promise<void>;
+  onEditAllocation: (categoryId: string, currentMinor: number) => void;
+  onCopyPreviousMonthPlan: (targetMonth: string, sourcePlan: BudgetPlanLine[]) => Promise<void>;
+  onAddTransaction: () => void;
+  onEditTransaction: (transaction: FinancialTransaction) => void;
+  onDeleteTransaction: (transaction: FinancialTransaction) => void;
+  onExportTransactions: (selectedIds?: string[]) => Promise<void>;
+  onExportRecurringTransactions: (selectedIds?: string[]) => Promise<void>;
+  onImportTransactions: () => void;
+  transactionSection: "transactions" | "recurring";
+  onNavigateTransactionSection: (section: "transactions" | "recurring") => void;
+  onAddRecurringTransaction: () => void;
+  onEditRecurringTransaction: (item: RecurringTransaction) => void;
+  onRecordRecurringTransaction: (id: string) => Promise<void>;
+  onSkipRecurringTransaction: (id: string) => Promise<void>;
+  onToggleRecurring: (id: string, paused: boolean) => Promise<void>;
+  recurringUpdatePending: boolean;
+  embedded?: boolean;
+  view?: FinanceView;
+  onNavigateView?: (view: FinanceView) => void;
+  onLogout: () => void;
+}
+
+const localizedCategoryNames = ["Vivienda", "Alimentación", "Transporte", "Restaurantes", "Suscripciones", "Salud", "Ocio"];
+
+export function BudgetWorkspace({ account, categories, recurringTransactions, accounts, archivedAccounts, archivedCategories, allCategories, transactionFilters, onTransactionFiltersChange, onTransactionPageChange, onOpenMovements, incomeMinor, expenseMinor, currency, month, onMoveMonth, onAddCategory, onEditCategory, onArchiveCategory, onRestoreCategory, onAddAccount, onEditAccount, onArchiveAccount, onRestoreAccount, onEditAllocation, onCopyPreviousMonthPlan, onAddTransaction, onEditTransaction, onDeleteTransaction, onExportTransactions, onExportRecurringTransactions, onImportTransactions, transactionSection, onNavigateTransactionSection, onAddRecurringTransaction, onEditRecurringTransaction, onRecordRecurringTransaction, onSkipRecurringTransaction, onToggleRecurring, recurringUpdatePending, onLogout, embedded = false, view = "all", onNavigateView }: BudgetWorkspaceProps) {
+  const { language, t } = useI18n();
+  const [exporting, setExporting] = useState(false);
+  const [exportError, setExportError] = useState("");
+  const [movementRowSelection, setMovementRowSelection] = useState<RowSelectionState>({});
+  const [restoreError, setRestoreError] = useState("");
+  const [copyPlanOpen, setCopyPlanOpen] = useState(false);
+  const [copyPlanError, setCopyPlanError] = useState("");
+  const [copyPlanSaving, setCopyPlanSaving] = useState(false);
+  const { collapsed, toggle } = usePersistentSidebar("budgets-user-sidebar-collapsed");
+  const locale = language === "es" ? "es-ES" : "en-GB";
+  const monthLabel = new Intl.DateTimeFormat(locale, { month: "long", year: "numeric" }).format(month);
+  const monthStart = `${month.getFullYear()}-${String(month.getMonth() + 1).padStart(2, "0")}-01`;
+  const previousMonthDate = new Date(month.getFullYear(), month.getMonth() - 1, 1);
+  const previousMonthStart = `${previousMonthDate.getFullYear()}-${String(previousMonthDate.getMonth() + 1).padStart(2, "0")}-01`;
+  const previousMonthLabel = new Intl.DateTimeFormat(locale, { month: "long", year: "numeric" }).format(previousMonthDate);
+  const monthStartDate = new Date(month.getFullYear(), month.getMonth(), 1);
+  const monthEndDate = new Date(month.getFullYear(), month.getMonth() + 1, 0);
+  const movementQuery = useQuery({
+    queryKey: ["finance-transactions", account.id, monthStart, transactionFilters],
+    queryFn: ({ signal }) => financeApi.transactions(monthStart, transactionFilters, signal),
+    enabled: view === "all" || (view === "movements" && transactionSection === "transactions"),
+    placeholderData: keepPreviousData,
+  });
+  const selectedMovementIds = Object.entries(movementRowSelection)
+    .filter(([, selected]) => selected)
+    .map(([id]) => id);
+  const previousMonthQuery = useQuery({
+    queryKey: ["finance-month", previousMonthStart],
+    queryFn: ({ signal }) => financeApi.month(previousMonthStart, signal),
+    enabled: copyPlanOpen,
+    staleTime: 30_000,
+  });
+  const copyablePreviousPlan = previousMonthQuery.data?.categories.filter((line) => !line.category.archived) ?? [];
+  const copyablePreviousTotal = copyablePreviousPlan.reduce((sum, line) => sum + line.planned_minor, 0);
+  const transactions = movementQuery.data?.items ?? [];
+  const transactionTotal = movementQuery.data?.total ?? 0;
+  const transactionPage = movementQuery.data?.page ?? transactionFilters.page;
+  const transactionTotalPages = movementQuery.data?.total_pages ?? 0;
+  const advancedFilterCount = [transactionFilters.account_id, transactionFilters.category_id, transactionFilters.date_from, transactionFilters.date_to].filter(Boolean).length;
+  const planned = categories.reduce((sum, item) => sum + item.planned_minor, 0);
+  const spent = categories.reduce((sum, item) => sum + item.spent_minor, 0);
+  const unassigned = incomeMinor - planned;
+  const unassignedPercent = incomeMinor > 0 ? Math.max(0, Math.min(100, unassigned / incomeMinor * 100)) : 0;
+  const moneyFormatter = useMemo(() => new Intl.NumberFormat(locale, { style: "currency", currency }), [currency, locale]);
+  const formatMoney = useCallback((amountMinor: number) => moneyFormatter.format(amountMinor / 100), [moneyFormatter]);
+  const resetMonth = () => onMoveMonth((new Date().getFullYear() - month.getFullYear()) * 12 + new Date().getMonth() - month.getMonth());
+  const Main = embedded ? "div" : "main";
+
+  useEffect(() => {
+    const lastPage = Math.max(1, movementQuery.data?.total_pages ?? 1);
+    if (movementQuery.data && transactionFilters.page > lastPage) onTransactionPageChange(lastPage);
+  }, [movementQuery.data, onTransactionPageChange, transactionFilters.page]);
+
+  useEffect(() => {
+    setMovementRowSelection({});
+  }, [
+    monthStart,
+    transactionFilters.query,
+    transactionFilters.kind,
+    transactionFilters.account_id,
+    transactionFilters.category_id,
+    transactionFilters.date_from,
+    transactionFilters.date_to,
+  ]);
+
+  const movementColumns = useMemo<ColumnDef<FinancialTransaction>[]>(() => [
+    {
+      id: "select",
+      enableSorting: false,
+      header: ({ table }) => <Checkbox
+        aria-label={t("selectAllTransactionsOnPage")}
+        checked={table.getIsAllPageRowsSelected()}
+        onCheckedChange={(checked) => table.toggleAllPageRowsSelected(checked)}
+      />,
+      cell: ({ row }) => <Checkbox
+        aria-label={`${t("selectTransaction")} · ${row.original.note || row.original.occurred_on}`}
+        checked={row.getIsSelected()}
+        onCheckedChange={(checked) => row.toggleSelected(checked)}
+      />,
+    },
+    {
+      id: "description",
+      accessorFn: (item) => item.note || item.category_name || item.kind,
+      header: t("description"),
+      cell: ({ row }) => (
+        <div className="grid gap-1">
+          <span className="break-words font-medium text-zinc-900">{row.original.note || row.original.category_name || (row.original.kind === "income" ? t("incomeType") : row.original.kind === "expense" ? t("expenseType") : t("transferType"))}</span>
+          <span className="text-xs text-zinc-500">{row.original.category_name ?? (row.original.kind === "income" ? t("incomeType") : row.original.kind === "expense" ? t("expenseType") : t("transferType"))}</span>
+          <span className="text-xs text-zinc-500 md:hidden">{row.original.account_name}{row.original.transfer_account_name ? ` → ${row.original.transfer_account_name}` : ""}</span>
+          <span className="grid gap-1 text-xs text-zinc-500 sm:hidden">
+            <span>{new Intl.DateTimeFormat(locale, { dateStyle: "medium" }).format(new Date(`${row.original.occurred_on}T12:00:00`))}</span>
+            <span className={`whitespace-nowrap font-semibold tabular-nums ${row.original.kind === "income" ? "text-emerald-700" : row.original.kind === "expense" ? "text-red-700" : "text-zinc-700"}`}>
+              {row.original.kind === "expense" ? "−" : row.original.kind === "income" ? "+" : "↔"}{formatMoney(row.original.amount_minor)}
+            </span>
+          </span>
+        </div>
+      ),
+    },
+    {
+      id: "account",
+      accessorFn: (item) => item.account_name,
+      header: t("account"),
+      cell: ({ row }) => <span className="text-zinc-600">{row.original.account_name}{row.original.transfer_account_name ? ` → ${row.original.transfer_account_name}` : ""}</span>,
+    },
+    {
+      id: "date",
+      accessorFn: (item) => item.occurred_on,
+      header: t("date"),
+      cell: ({ row }) => <span className="whitespace-nowrap text-zinc-500">{new Intl.DateTimeFormat(locale, { dateStyle: "medium" }).format(new Date(`${row.original.occurred_on}T12:00:00`))}</span>,
+    },
+    {
+      id: "amount",
+      accessorKey: "amount_minor",
+      header: t("amount"),
+      cell: ({ row }) => {
+        const item = row.original;
+        const amountClass = item.kind === "income" ? "text-emerald-700" : item.kind === "expense" ? "text-red-700" : "text-zinc-700";
+        return <span className={`whitespace-nowrap font-semibold tabular-nums ${amountClass}`}>{item.kind === "expense" ? "−" : item.kind === "income" ? "+" : "↔"}{formatMoney(item.amount_minor)}</span>;
+      },
+    },
+    {
+      id: "actions",
+      enableSorting: false,
+      header: () => <span className="sr-only">{t("actions")}</span>,
+      cell: ({ row }) => (
+        <DropdownMenu>
+          <DropdownMenuTrigger asChild><Button type="button" variant="ghost" size="icon" className="size-8" aria-label={`${t("actions")} · ${row.original.note || t("movements")}`}><EllipsisVertical /></Button></DropdownMenuTrigger>
+          <DropdownMenuContent align="end">
+            <DropdownMenuItem onSelect={() => onEditTransaction(row.original)}><Pencil />{t("edit")}</DropdownMenuItem>
+            <DropdownMenuSeparator />
+            <DropdownMenuItem className="text-rose-700 focus:bg-rose-50 focus:text-rose-700" onSelect={() => onDeleteTransaction(row.original)}><Trash2 />{t("delete")}</DropdownMenuItem>
+          </DropdownMenuContent>
+        </DropdownMenu>
+      ),
+    },
+  ], [formatMoney, locale, onDeleteTransaction, onEditTransaction, t]);
+
+  const movementSorting: SortingState = transactionFilters.sort_by
+    ? [{ id: transactionFilters.sort_by, desc: transactionFilters.sort_order === "desc" }]
+    : [];
+  const movementTable = useReactTable({
+    data: transactions,
+    columns: movementColumns,
+    state: { sorting: movementSorting, rowSelection: movementRowSelection },
+    getRowId: (row) => row.id,
+    enableRowSelection: true,
+    onRowSelectionChange: setMovementRowSelection,
+    manualSorting: true,
+    onSortingChange: (updater) => {
+      const next = typeof updater === "function" ? updater(movementSorting) : updater;
+      const first = next[0];
+      onTransactionFiltersChange({
+        sort_by: first ? first.id as TransactionFilters["sort_by"] : "",
+        sort_order: first?.desc ? "desc" : "asc",
+      });
+    },
+    getCoreRowModel: getCoreRowModel(),
+  });
+  const accountColumns = useMemo<ColumnDef<FinancialAccount>[]>(() => [
+    {
+      accessorKey: "name",
+      header: t("account"),
+      cell: ({ row }) => <span className="font-medium text-zinc-900">{row.original.name}</span>,
+    },
+    {
+      accessorKey: "currency",
+      header: t("currency"),
+    },
+    {
+      accessorKey: "opening_balance_minor",
+      header: t("openingBalance"),
+      cell: ({ row }) => new Intl.NumberFormat(locale, { style: "currency", currency: row.original.currency }).format(row.original.opening_balance_minor / 100),
+    },
+    {
+      accessorKey: "current_balance_minor",
+      header: t("currentBalance"),
+      cell: ({ row }) => <span className="font-semibold tabular-nums">{new Intl.NumberFormat(locale, { style: "currency", currency: row.original.currency }).format(row.original.current_balance_minor / 100)}</span>,
+    },
+    {
+      id: "actions",
+      enableSorting: false,
+      header: () => <span className="sr-only">{t("actions")}</span>,
+      cell: ({ row }) => <DropdownMenu>
+        <DropdownMenuTrigger asChild><Button type="button" variant="ghost" size="icon" className="size-8" aria-label={`${t("actions")} · ${row.original.name}`}><EllipsisVertical /></Button></DropdownMenuTrigger>
+        <DropdownMenuContent align="end">
+          <DropdownMenuItem onSelect={() => onEditAccount(row.original)}><Pencil />{t("edit")}</DropdownMenuItem>
+          <DropdownMenuSeparator />
+          <DropdownMenuItem disabled={accounts.length === 1} className="text-rose-700 focus:bg-rose-50 focus:text-rose-700" onSelect={() => onArchiveAccount(row.original)}><Archive />{t("archiveAccount")}</DropdownMenuItem>
+        </DropdownMenuContent>
+      </DropdownMenu>,
+    },
+  ], [accounts.length, locale, onArchiveAccount, onEditAccount, t]);
+  const accountsTable = useReactTable({
+    data: accounts,
+    columns: accountColumns,
+    initialState: { pagination: { pageSize: 10 } },
+    getCoreRowModel: getCoreRowModel(),
+    getSortedRowModel: getSortedRowModel(),
+    getPaginationRowModel: getPaginationRowModel(),
+  });
+  const archivedAccountColumns = useMemo<ColumnDef<FinancialAccount>[]>(() => [
+    { accessorKey: "name", header: t("account"), cell: ({ row }) => <span className="font-medium">{row.original.name}</span> },
+    { accessorKey: "currency", header: t("currency") },
+    {
+      accessorKey: "opening_balance_minor",
+      header: t("openingBalance"),
+      cell: ({ row }) => new Intl.NumberFormat(locale, { style: "currency", currency: row.original.currency }).format(row.original.opening_balance_minor / 100),
+    },
+    {
+      id: "actions",
+      enableSorting: false,
+      header: () => <span className="sr-only">{t("actions")}</span>,
+      cell: ({ row }) => <DropdownMenu>
+        <DropdownMenuTrigger asChild><Button type="button" variant="ghost" size="icon" className="size-8" aria-label={`${t("actions")} · ${row.original.name}`}><EllipsisVertical /></Button></DropdownMenuTrigger>
+        <DropdownMenuContent align="end"><DropdownMenuItem onSelect={() => void restoreAccount(row.original)}>{t("restore")}</DropdownMenuItem></DropdownMenuContent>
+      </DropdownMenu>,
+    },
+  ], [locale, t]);
+  const archivedAccountsTable = useReactTable({
+    data: archivedAccounts,
+    columns: archivedAccountColumns,
+    initialState: { pagination: { pageSize: 10 } },
+    getCoreRowModel: getCoreRowModel(),
+    getSortedRowModel: getSortedRowModel(),
+    getPaginationRowModel: getPaginationRowModel(),
+  });
+  async function exportFilteredTransactions(selectedIds?: string[]) {
+    setExporting(true);
+    setExportError("");
+    try {
+      await onExportTransactions(selectedIds);
+    } catch {
+      setExportError(t("exportFailed"));
+    } finally {
+      setExporting(false);
+    }
+  }
+  async function restoreCategory(item: BudgetCategory) {
+    setRestoreError("");
+    try {
+      await onRestoreCategory(item);
+    } catch {
+      setRestoreError(t("restoreFailed"));
+    }
+  }
+  async function restoreAccount(item: FinancialAccount) {
+    setRestoreError("");
+    try {
+      await onRestoreAccount(item);
+    } catch {
+      setRestoreError(t("restoreFailed"));
+    }
+  }
+  async function confirmCopyPreviousPlan() {
+    if (!previousMonthQuery.data || copyPlanSaving) return;
+    setCopyPlanSaving(true);
+    setCopyPlanError("");
+    try {
+      await onCopyPreviousMonthPlan(monthStart, copyablePreviousPlan);
+      setCopyPlanOpen(false);
+    } catch {
+      setCopyPlanError(t("copyPlanSaveError"));
+    } finally {
+      setCopyPlanSaving(false);
+    }
+  }
+
+  return <div className={`user-shell${embedded ? " embedded-finance-shell" : ""}`} data-sidebar-collapsed={collapsed}>
+    {!embedded && <UserSidebar account={account} collapsed={collapsed} onToggle={toggle} onLogout={onLogout} view={view} onNavigateView={onNavigateView} />}
+    <Main className="user-main">
+       {!embedded && <header className="user-header"><div className="breadcrumbs">{transactionSection === "recurring" ? t("recurringTransactions") : <>{t("budgetTitle")} <span>/</span> <b>{monthLabel}</b></>}</div><div className="user-header-actions"><NotificationCenter /><LanguageSwitcher /><div className="header-avatar" title={account.display_name}>{initials(account.display_name)}</div></div></header>}
+      <div className="budget-content">
+         <div className="page-heading"><div><p className="eyebrow">{t("planning")}</p><h1>{view === "movements" ? t("movements") : view === "accounts" ? t("accounts") : view === "reports" ? t("financialReports") : view === "categories" ? t("categories") : t("budgetTitle")}</h1><p className="subtitle">{view === "movements" ? t("transactionHistory") : view === "accounts" ? t("accountBalances") : view === "reports" ? t("financialReportsDescription") : view === "categories" ? t("manageCategoriesDescription") : t("budgetSubtitle")}</p></div></div>
+          {(view === "budgets" || view === "categories" || view === "all" || (view === "movements" && transactionSection !== "recurring")) && <MonthSelector
+            month={month}
+            locale={locale}
+            onSelectMonth={(selectedMonth) => onMoveMonth((selectedMonth.getFullYear() - month.getFullYear()) * 12 + selectedMonth.getMonth() - month.getMonth())}
+            onCurrentMonth={resetMonth}
+          />}
+          <section className="summary-grid" hidden={view !== "budgets" && view !== "all"}>
+            <article className="summary-card"><div className="card-top"><span>{t("incomePlanned")}</span><span className="metric-icon green"><ArrowDownLeft size={17} /></span></div><strong>{formatMoney(incomeMinor)}</strong><small className="muted">{t("incomeDescription")}</small><div className="mini-track"><i className="track-green" style={{ width: "100%" }} /></div><div className="balance-note">{t("incomeRecordedNote")} <span>↗</span></div></article>
+          <article className="summary-card"><div className="card-top"><span>{t("expensesPlanned")}</span><span className="metric-icon orange"><ArrowUpRight size={17} /></span></div><strong>{formatMoney(planned)}</strong><small className="muted">{formatMoney(spent)} {t("spent")} · {formatMoney(planned - spent)} {t("available")}</small><div className="mini-track"><i className="track-orange" style={{ width: `${Math.min(100, planned ? spent / planned * 100 : 0)}%` }} /></div><div className="balance-note" style={spent > planned ? { color: "#be123c" } : undefined}>{t(spent > planned ? "overBudget" : "allUnderControl")} <span>↗</span></div></article>
+            <article className="summary-card balance-card"><div className="card-top"><span>{t("unassigned")}</span><span className="metric-icon purple"><Wallet size={17} /></span></div><strong>{formatMoney(unassigned)}</strong><small className="muted">{t("incomeMinusBudget")}</small><div className="mini-track"><i style={{ width: `${unassignedPercent}%`, backgroundColor: "#8b7cf6" }} /></div><div className="balance-note" style={unassigned < 0 ? { color: "#be123c" } : undefined}>{t(unassigned < 0 ? "budgetExceedsIncome" : "allUnderControl")} <span>↗</span></div></article>
+        </section>
+            <section className="budget-card" hidden={view !== "budgets" && view !== "all"}>
+           <div className="section-heading"><div><h2>{t("monthPlan")}</h2><p>{t("allocateIncome")}</p></div><div className="budget-card-actions"><Button type="button" variant="outline" size="sm" className="copy-plan-trigger" aria-label={t("copyPreviousPlan")} title={t("copyPreviousPlan")} onClick={() => { setCopyPlanError(""); setCopyPlanOpen(true); }}><Copy />{t("copyPreviousPlan")}</Button><button className="primary-button monthly-plan-transactions" onClick={onAddTransaction}><Plus size={16} /> {t("movements")}</button></div></div>
+          <div className="table-head"><span>{t("category")}</span><span>{t("planned")}</span><span>{t("spentColumn")}</span><span>{t("availableColumn")}</span><span /></div>
+          <div className="category-list">{categories.map(({ category, planned_minor, spent_minor }) => {
+            const remaining = planned_minor - spent_minor;
+            const progress = planned_minor ? Math.min(100, spent_minor / planned_minor * 100) : 0;
+            const label = localizedCategoryNames.includes(category.name) ? t(category.name as MessageKey) : category.name;
+            return <div className={`category-row${category.archived ? " archived-category-row" : ""}`} key={category.id}><div className="category-name"><span className="category-dot" style={{ background: category.color }} /><b>{label}</b>{category.archived && <Badge variant="muted" className="archived-category-badge"><Archive size={11} aria-hidden="true" />{t("archived")}</Badge>}</div><button className="planned-value" disabled={category.archived} onClick={() => onEditAllocation(category.id, planned_minor)}>{formatMoney(planned_minor)}</button><div className="spent-value">{formatMoney(spent_minor)}<div className="progress-track"><i style={{ width: `${progress}%`, background: category.color }} /></div></div><div className={remaining < 0 ? "remaining over" : "remaining"}>{formatMoney(remaining)}</div><span /></div>;
+          })}</div>
+           <button className="add-row" onClick={onAddCategory}><Plus size={16} /> {t("addCategory")}</button>
+            <div className="table-footer"><span>{t("totalExpenses")}</span><b>{formatMoney(planned)}</b><b>{formatMoney(spent)}</b><b className="remaining">{formatMoney(planned - spent)}</b><span /></div>
+         </section>
+           {!embedded && (view === "budgets" || view === "all") && <Suspense fallback={<div className="mt-5 h-72 animate-pulse rounded-xl border border-zinc-200 bg-white" />}><DeferredFinancialSummary accountId={account.id} month={month} currency={currency} incomeMinor={incomeMinor} expenseMinor={expenseMinor} categories={categories} onSelectCategory={(categoryId) => {
+           onTransactionFiltersChange({ category_id: categoryId });
+           onOpenMovements();
+          }} /></Suspense>}
+          {(view === "reports" || view === "all") && <Suspense fallback={<div className="mt-5 h-72 animate-pulse rounded-xl border border-zinc-200 bg-white" />}><FinancialReports accounts={accounts} categories={allCategories.filter((item) => !item.archived)} showSectionHeading={view !== "reports"} /></Suspense>}
+          <section className="budget-card category-management" id="category-management" hidden={view !== "categories" && view !== "budgets" && view !== "all"}>
+           <div className="section-heading"><div><h2>{t("manageCategories")}</h2><p>{t("manageCategoriesDescription")}</p></div><button className="secondary-button" onClick={onAddCategory}><Plus size={16} />{t("newCategory")}</button></div>
+           <div className="managed-category-list">{allCategories.map((item) => <div className="managed-category-row" key={item.id}><span className="managed-category-name"><i className="category-dot" style={{ background: item.color }} /><b>{item.name}</b></span><span className="managed-category-type">{t(item.kind === "expense" ? "expenseType" : item.kind === "income" ? "incomeType" : "savingsType")}</span><DropdownMenu><DropdownMenuTrigger asChild><Button type="button" variant="ghost" size="icon" className="size-8" aria-label={`${t("actions")} · ${item.name}`}><EllipsisVertical /></Button></DropdownMenuTrigger><DropdownMenuContent align="end"><DropdownMenuItem onSelect={() => onEditCategory(item)}><Pencil />{t("edit")}</DropdownMenuItem><DropdownMenuSeparator /><DropdownMenuItem className="text-rose-700 focus:bg-rose-50 focus:text-rose-700" onSelect={() => onArchiveCategory(item)}><Archive />{t("archiveCategory")}</DropdownMenuItem></DropdownMenuContent></DropdownMenu></div>)}</div>
+           {archivedCategories.length > 0 && <div className="archived-items-panel"><h3>{t("archivedCategories")}</h3>{archivedCategories.map((item) => <div className="archived-item-row" key={item.id}><span><i className="category-dot" style={{ background: item.color }} />{item.name}<small>{t(item.kind === "expense" ? "expenseType" : item.kind === "income" ? "incomeType" : "savingsType")}</small></span><DropdownMenu><DropdownMenuTrigger asChild><Button type="button" variant="ghost" size="icon" className="size-8" aria-label={`${t("actions")} · ${item.name}`}><EllipsisVertical /></Button></DropdownMenuTrigger><DropdownMenuContent align="end"><DropdownMenuItem onSelect={() => void restoreCategory(item)}>{t("restore")}</DropdownMenuItem></DropdownMenuContent></DropdownMenu></div>)}</div>}
+           {restoreError && <p className="finance-form-error" role="alert">{restoreError}</p>}
+         </section>
+           <div className="hint" hidden={view !== "budgets" && view !== "all"}><span>✦</span> {t("budgetTip")}</div>
+           <section className="budget-card account-overview" hidden={view !== "accounts" && view !== "all"}>
+              <div className="section-heading account-overview-heading">
+                <Button type="button" onClick={onAddAccount}><Plus />{t("addAccount")}</Button>
+             </div>
+             <DataTable table={accountsTable} emptyMessage={t("noAccounts")} />
+             {archivedAccounts.length > 0 && <div className="archived-items-panel">
+               <h3>{t("archivedAccounts")}</h3>
+               <DataTable table={archivedAccountsTable} emptyMessage={t("noAccounts")} />
+             </div>}
+             {restoreError && <p className="finance-form-error" role="alert">{restoreError}</p>}
+           </section>
+           {view === "movements" && <div className="bo-tabs" role="tablist" aria-label={t("movements")}>
+             <button type="button" role="tab" aria-selected={transactionSection === "transactions"} className={transactionSection === "transactions" ? "is-active" : ""} onClick={() => onNavigateTransactionSection("transactions")}>{t("movements")}</button>
+             <button type="button" role="tab" aria-selected={transactionSection === "recurring"} className={transactionSection === "recurring" ? "is-active" : ""} onClick={() => onNavigateTransactionSection("recurring")}>{t("recurringTransactions")}</button>
+           </div>}
+            <div hidden={(view !== "movements" && view !== "all") || (view === "movements" && transactionSection !== "recurring")}>
+              <RecurringTransactionsPanel
+                transactions={recurringTransactions}
+                accounts={accounts}
+                categories={allCategories}
+                currency={currency}
+                updatePending={recurringUpdatePending}
+                onAdd={onAddRecurringTransaction}
+                onEdit={onEditRecurringTransaction}
+                onRecord={onRecordRecurringTransaction}
+                onSkip={onSkipRecurringTransaction}
+                onToggle={onToggleRecurring}
+                onExport={onExportRecurringTransactions}
+              />
+            </div>
+           <Card id="transaction-history" className="mt-5" hidden={(view !== "movements" && view !== "all") || (view === "movements" && transactionSection !== "transactions")}>
+            <CardHeader className="flex flex-col gap-4 border-b border-zinc-200 pb-5 sm:flex-row sm:items-center sm:justify-between">
+              <div>
+                <CardTitle className="text-base">{t("movements")}</CardTitle>
+                <CardDescription className="mt-1">{monthLabel} · {movementQuery.isPending ? t("loadingMovements") : `${transactionTotal} ${t("results")}`}</CardDescription>
+              </div>
+              <div className="flex flex-wrap items-center gap-2">
+                <Button type="button" variant="outline" onClick={onImportTransactions}>{t("importCsv")}</Button>
+                <Button type="button" onClick={onAddTransaction}><Plus />{t("addMovement")}</Button>
+              </div>
+            </CardHeader>
+            <CardContent className="grid gap-5 pt-5">
+              <div className="grid min-w-0 gap-3 sm:grid-cols-[minmax(0,1fr)_11rem_auto]">
+                <div className="relative min-w-0">
+                  <Label className="sr-only" htmlFor="movement-search">{t("filterTransactions")}</Label>
+                  <Search className="pointer-events-none absolute left-3 top-1/2 size-4 -translate-y-1/2 text-zinc-400" />
+                  <Input id="movement-search" className="pl-9" value={transactionFilters.query} onChange={(event) => onTransactionFiltersChange({ query: event.target.value })} placeholder={t("filterTransactions")} />
+                </div>
+                <div className="min-w-0">
+                  <Label className="sr-only" htmlFor="movement-kind">{t("allTypes")}</Label>
+                  <Select value={transactionFilters.kind || "all"} onValueChange={(value) => onTransactionFiltersChange({ kind: value === "all" ? "" : value as TransactionFilters["kind"] })}>
+                    <SelectTrigger id="movement-kind" className="min-w-0" aria-label={t("allTypes")}><SelectValue /></SelectTrigger>
+                    <SelectContent>
+                      <SelectItem value="all">{t("allTypes")}</SelectItem>
+                      <SelectItem value="income">{t("incomeType")}</SelectItem>
+                      <SelectItem value="expense">{t("expenseType")}</SelectItem>
+                      <SelectItem value="transfer">{t("transferType")}</SelectItem>
+                    </SelectContent>
+                  </Select>
+                </div>
+                <Popover>
+                  <PopoverTrigger asChild>
+                    <Button type="button" variant="outline" className="w-full sm:w-auto">
+                      <ListFilter />
+                      {t("filter")}
+                      {advancedFilterCount > 0 && <span className="ml-0.5 grid size-5 place-items-center rounded-full bg-zinc-100 text-xs">{advancedFilterCount}</span>}
+                    </Button>
+                  </PopoverTrigger>
+                  <PopoverContent align="end" className="w-80 max-w-[calc(100vw-2rem)] p-0">
+                    <div className="border-b border-zinc-200 px-4 py-3">
+                      <p className="text-sm font-medium">{t("filterBy")}</p>
+                    </div>
+                    <div className="grid gap-4 p-4">
+                      <div className="grid gap-2">
+                        <Label htmlFor="movement-account">{t("accounts")}</Label>
+                        <Select value={transactionFilters.account_id || "all"} onValueChange={(value) => onTransactionFiltersChange({ account_id: value === "all" ? "" : value })}>
+                          <SelectTrigger id="movement-account"><SelectValue /></SelectTrigger>
+                          <SelectContent>
+                            <SelectItem value="all">{t("allAccounts")}</SelectItem>
+                            {accounts.map((item) => <SelectItem key={item.id} value={item.id}>{item.name}</SelectItem>)}
+                          </SelectContent>
+                        </Select>
+                      </div>
+                      <div className="grid gap-2">
+                        <Label htmlFor="movement-category">{t("categories")}</Label>
+                        <Select value={transactionFilters.category_id || "all"} onValueChange={(value) => onTransactionFiltersChange({ category_id: value === "all" ? "" : value })}>
+                          <SelectTrigger id="movement-category"><SelectValue /></SelectTrigger>
+                          <SelectContent>
+                            <SelectItem value="all">{t("allCategories")}</SelectItem>
+                            {allCategories.map((item) => <SelectItem key={item.id} value={item.id}>{item.name}</SelectItem>)}
+                          </SelectContent>
+                        </Select>
+                      </div>
+                      <div className="min-w-0">
+                        <DateRangeFilter
+                          range={transactionFilters.date_from || transactionFilters.date_to
+                            ? {
+                              from: dateFromIso(transactionFilters.date_from),
+                              to: dateFromIso(transactionFilters.date_to),
+                            }
+                            : undefined}
+                          onChange={(range: DateRange | undefined) => onTransactionFiltersChange({
+                            date_from: range?.from ? isoFromDate(range.from) : "",
+                            date_to: range?.to ? isoFromDate(range.to) : "",
+                          })}
+                          baseDate={monthEndDate}
+                          minDate={monthStartDate}
+                          maxDate={monthEndDate}
+                          numberOfMonths={1}
+                          presetKeys={["last7", "last30", "thisMonth"]}
+                          inline
+                        />
+                      </div>
+                    </div>
+                    {advancedFilterCount > 0 && <div className="border-t border-zinc-200 p-2">
+                      <Button type="button" variant="ghost" size="sm" className="w-full text-zinc-500" onClick={() => onTransactionFiltersChange({ account_id: "", category_id: "", date_from: "", date_to: "" })}>
+                        <X />{t("clearFilters")}
+                      </Button>
+                    </div>}
+                  </PopoverContent>
+                </Popover>
+              </div>
+              {exportError && <div className="rounded-md border border-red-200 bg-red-50 px-4 py-3 text-sm text-red-700" role="alert">{exportError}</div>}
+              {movementQuery.isError && <div className="rounded-md border border-red-200 bg-red-50 px-4 py-3 text-sm text-red-700" role="alert">{t("genericError")}</div>}
+              {selectedMovementIds.length > 0 && <div role="status" aria-live="polite" className="flex flex-wrap items-center gap-3 rounded-lg border border-zinc-200 bg-zinc-50 px-3 py-2.5 text-sm">
+                <span className="min-w-0 flex-1 font-medium">{selectedMovementIds.length} {t("transactionsSelected")}</span>
+                <DropdownMenu>
+                  <DropdownMenuTrigger asChild>
+                    <Button type="button" variant="outline" disabled={exporting}>
+                      <EllipsisVertical />{t("bulkActions")}<ChevronDown />
+                    </Button>
+                  </DropdownMenuTrigger>
+                  <DropdownMenuContent align="end">
+                    <DropdownMenuItem disabled={exporting} onSelect={() => void exportFilteredTransactions(selectedMovementIds)}>
+                      <Download />{t("exportSelected")}
+                    </DropdownMenuItem>
+                  </DropdownMenuContent>
+                </DropdownMenu>
+                <Button type="button" variant="ghost" onClick={() => setMovementRowSelection({})}>{t("clearSelection")}</Button>
+              </div>}
+              <Table className="w-full table-fixed sm:table-auto">
+                <TableHeader>
+                  {movementTable.getHeaderGroups().map((headerGroup) => (
+                    <TableRow key={headerGroup.id} className="hover:bg-transparent">
+                      {headerGroup.headers.map((header) => (
+                        <TableHead
+                          key={header.id}
+                          className={[
+                            header.column.id === "account" ? "hidden md:table-cell" : "",
+                            header.column.id === "date" ? "hidden sm:table-cell" : "",
+                            header.column.id === "amount" ? "hidden text-right sm:table-cell" : "",
+                            header.column.id === "select" ? "w-10" : "",
+                            header.column.id === "actions" ? "w-12 text-right sm:w-20" : "",
+                          ].join(" ")}
+                        >
+                          {header.isPlaceholder ? null : header.column.getCanSort() ? (
+                            <Button type="button" variant="ghost" size="sm" className="-ml-3 h-8 px-3" onClick={header.column.getToggleSortingHandler()}>
+                              {flexRender(header.column.columnDef.header, header.getContext())}
+                              {header.column.getIsSorted() === "asc" ? <ArrowUp /> : header.column.getIsSorted() === "desc" ? <ArrowDown /> : <ArrowUpDown />}
+                            </Button>
+                          ) : flexRender(header.column.columnDef.header, header.getContext())}
+                        </TableHead>
+                      ))}
+                    </TableRow>
+                  ))}
+                </TableHeader>
+                <TableBody>
+                  {movementTable.getRowModel().rows.length ? movementTable.getRowModel().rows.map((row) => (
+                    <TableRow key={row.id}>
+                      {row.getVisibleCells().map((cell) => (
+                        <TableCell
+                          key={cell.id}
+                          className={[
+                            cell.column.id === "description" ? "min-w-0 sm:min-w-44" : "",
+                            cell.column.id === "account" ? "hidden md:table-cell" : "",
+                            cell.column.id === "date" ? "hidden sm:table-cell" : "",
+                            cell.column.id === "amount" ? "hidden whitespace-nowrap text-right sm:table-cell" : "",
+                            cell.column.id === "select" ? "w-10" : "",
+                            cell.column.id === "actions" ? "w-12 whitespace-nowrap text-right sm:w-20" : "",
+                          ].join(" ")}
+                        >
+                          {flexRender(cell.column.columnDef.cell, cell.getContext())}
+                        </TableCell>
+                      ))}
+                    </TableRow>
+                  )) : (
+                    <TableRow>
+                      <TableCell colSpan={movementColumns.length} className="h-28 text-center text-sm text-zinc-500">
+                        {movementQuery.isPending ? t("loadingMovements") : transactionTotal ? t("noFilteredTransactions") : t("noMovements")}
+                      </TableCell>
+                    </TableRow>
+                  )}
+                </TableBody>
+              </Table>
+              <div className="flex flex-col gap-3 border-t border-zinc-200 pt-4 text-sm text-zinc-500 sm:flex-row sm:items-center sm:justify-between">
+                <span>{transactionTotal} {t("results")}</span>
+                <div className="flex items-center justify-between gap-3 sm:justify-end">
+                  <span>{transactionTotalPages ? `${transactionPage} / ${transactionTotalPages}` : "0 / 0"}</span>
+                  <div className="flex items-center gap-2">
+                    <Label className="sr-only" htmlFor="movement-page-size">{t("rowsPerPage")}</Label>
+                    <Select value={String(transactionFilters.page_size)} onValueChange={(value) => onTransactionFiltersChange({ page_size: Number(value), page: 1 })}>
+                      <SelectTrigger id="movement-page-size" className="h-8 w-[76px]"><SelectValue /></SelectTrigger>
+                      <SelectContent>{[10, 25, 50, 100].map((size) => <SelectItem key={size} value={String(size)}>{size}</SelectItem>)}</SelectContent>
+                    </Select>
+                    <div className="flex gap-1">
+                      <Button type="button" variant="outline" size="icon" className="size-8" aria-label={t("firstPage")} disabled={transactionPage <= 1} onClick={() => onTransactionPageChange(1)}><ChevronsLeft /></Button>
+                      <Button type="button" variant="outline" size="icon" className="size-8" aria-label={t("previousPage")} disabled={transactionPage <= 1} onClick={() => onTransactionPageChange(transactionPage - 1)}><ChevronLeft /></Button>
+                      <Button type="button" variant="outline" size="icon" className="size-8" aria-label={t("nextPage")} disabled={transactionPage >= transactionTotalPages} onClick={() => onTransactionPageChange(transactionPage + 1)}><ChevronRight /></Button>
+                      <Button type="button" variant="outline" size="icon" className="size-8" aria-label={t("lastPage")} disabled={transactionPage >= transactionTotalPages} onClick={() => onTransactionPageChange(transactionTotalPages)}><ChevronsRight /></Button>
+                    </div>
+                  </div>
+                </div>
+              </div>
+            </CardContent>
+           </Card>
+      </div>
+      {copyPlanOpen && <div className="copy-plan-overlay" onKeyDown={(event) => {
+        if (event.key === "Escape" && !copyPlanSaving) setCopyPlanOpen(false);
+      }}>
+        <section className="copy-plan-dialog" role="dialog" aria-modal="true" aria-labelledby="copy-plan-title">
+          <div className="copy-plan-dialog-heading">
+            <h2 id="copy-plan-title">{t("copyPreviousPlan")}</h2>
+            <p>{t("copyPlanDescription")}</p>
+          </div>
+          <div className="copy-plan-dialog-content">
+            <p>{t("copyPlanSource")} <strong>{previousMonthLabel}</strong></p>
+            {previousMonthQuery.isPending && <p role="status">{t("loading")}</p>}
+            {previousMonthQuery.isError && <p className="copy-plan-dialog-error" role="alert">{t("copyPlanLoadError")}</p>}
+            {previousMonthQuery.data && <>
+              <div className="copy-plan-total"><span>{t("copyPlanPreviousTotal")}</span><strong>{formatMoney(copyablePreviousTotal)}</strong></div>
+              {copyablePreviousTotal <= 0 && <p className="copy-plan-empty">{t("copyPlanEmpty")}</p>}
+            </>}
+            {copyPlanError && <p className="copy-plan-dialog-error" role="alert">{copyPlanError}</p>}
+            <p className="copy-plan-warning">{t("copyPlanReplaceWarning")}</p>
+          </div>
+          <div className="copy-plan-dialog-actions">
+            <Button type="button" variant="outline" disabled={copyPlanSaving} onClick={() => setCopyPlanOpen(false)}>{t("cancel")}</Button>
+            <Button
+              type="button"
+              disabled={copyPlanSaving || previousMonthQuery.isPending || previousMonthQuery.isError || copyablePreviousTotal <= 0}
+              onClick={() => void confirmCopyPreviousPlan()}
+            ><Copy />{copyPlanSaving ? t("copyPlanSaving") : t("copyPlanConfirm")}</Button>
+          </div>
+        </section>
+      </div>}
+    </Main>
+  </div>;
+
+  function initials(name: string) {
+    return name.trim().split(/\s+/).slice(0, 2).map((part) => part[0]?.toUpperCase() ?? "").join("");
+  }
+}
+
+function UserSidebar({ account, collapsed, onToggle, onLogout, view, onNavigateView }: {
+  account: Account;
+  collapsed: boolean;
+  onToggle: () => void;
+  onLogout: () => void;
+  view: FinanceView;
+  onNavigateView?: (view: FinanceView) => void;
+}) {
+  const { t } = useI18n();
+  const initials = account.display_name.trim().split(/\s+/).slice(0, 2).map((part) => part[0]?.toUpperCase() ?? "").join("");
+  return <aside className="sidebar" data-sidebar-collapsed={collapsed}>
+    <div className="sidebar-top">
+      <a className="brand" href="/budgets" title="Budgets" onClick={(event) => { event.preventDefault(); onNavigateView?.("budgets"); }}><span className="brand-mark"><Wallet size={19} /></span><span>budgets<span className="brand-dot">.</span></span></a>
+      <SidebarToggle collapsed={collapsed} onToggle={onToggle} controls="budgets-primary-navigation" />
+    </div>
+    <div className="workspace"><div className="workspace-avatar">{t("workspace").slice(0, 1)}</div><span><b>{t("workspace")}</b><small>{t("personalFinance")}</small></span><ChevronDown size={15} /></div>
+    <nav id="budgets-primary-navigation" className="user-nav" aria-label={t("primaryNavigation")}>
+      <p className="nav-label">{t("general").toUpperCase()}</p>
+      <button type="button" className={`nav-item${view === "budgets" ? " selected" : ""}`} aria-current={view === "budgets" ? "page" : undefined} aria-label={t("budgets")} title={collapsed ? t("budgets") : undefined} data-tooltip={collapsed ? t("budgets") : undefined} onClick={() => onNavigateView?.("budgets")}><CalendarDays size={17} /><span>{t("budgets")}</span></button>
+        <button type="button" className={`nav-item${view === "movements" ? " selected" : ""}`} aria-current={view === "movements" ? "page" : undefined} title={collapsed ? t("movements") : undefined} aria-label={t("movements")} data-tooltip={collapsed ? t("movements") : undefined} onClick={() => onNavigateView?.("movements")}><ArrowLeft size={17} /><span>{t("movements")}</span></button>
+       <button type="button" className={`nav-item${view === "accounts" ? " selected" : ""}`} aria-current={view === "accounts" ? "page" : undefined} title={collapsed ? t("accounts") : undefined} aria-label={t("accounts")} data-tooltip={collapsed ? t("accounts") : undefined} onClick={() => onNavigateView?.("accounts")}><Wallet size={17} /><span>{t("accounts")}</span></button>
+       <button type="button" className={`nav-item${view === "categories" ? " selected" : ""}`} aria-current={view === "categories" ? "page" : undefined} title={collapsed ? t("categories") : undefined} aria-label={t("categories")} data-tooltip={collapsed ? t("categories") : undefined} onClick={() => onNavigateView?.("categories")}><Settings size={17} /><span>{t("categories")}</span></button>
+       <button type="button" className={`nav-item${view === "reports" ? " selected" : ""}`} aria-current={view === "reports" ? "page" : undefined} title={collapsed ? t("financialReports") : undefined} aria-label={t("financialReports")} data-tooltip={collapsed ? t("financialReports") : undefined} onClick={() => onNavigateView?.("reports")}><Activity size={17} /><span>{t("financialReports")}</span></button>
+    </nav>
+    <div className="sidebar-bottom"><button type="button" className="nav-item nav-disabled" disabled title={t("comingSoon")} aria-label={`${t("help")}: ${t("comingSoon")}`} data-tooltip={collapsed ? `${t("help")}: ${t("comingSoon")}` : undefined}><CircleHelp size={17} /><span>{t("help")}</span></button><div className="user-profile"><div className="user-avatar">{initials}</div><span><b>{account.display_name}</b><small>{account.email}</small></span><button className="logout-icon" title={t("logout")} aria-label={t("logout")} onClick={onLogout}><LogOut size={16} /></button></div></div>
+  </aside>;
+}
