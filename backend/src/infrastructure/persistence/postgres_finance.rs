@@ -611,7 +611,9 @@ impl FinanceRepository for PostgresFinanceRepository {
         let sql = format!(
             "SELECT t.id,t.account_id,a.name AS account_name,t.category_id,c.name AS category_name,t.kind,t.amount_minor,t.currency,t.occurred_on,t.note,t.transfer_account_id,d.name AS transfer_account_name FROM transactions t JOIN financial_accounts a ON a.id=t.account_id LEFT JOIN budget_categories c ON c.id=t.category_id LEFT JOIN financial_accounts d ON d.id=t.transfer_account_id WHERE t.workspace_id=$1 AND t.occurred_on >= $2 AND t.occurred_on < $3 AND ($4::text IS NULL OR t.kind=$4) AND ($5::uuid IS NULL OR t.account_id=$5 OR t.transfer_account_id=$5) AND ($6::uuid IS NULL OR t.category_id=$6) AND ($7::date IS NULL OR t.occurred_on >= $7) AND ($8::date IS NULL OR t.occurred_on <= $8) AND ($9::text IS NULL OR t.note ILIKE $9 OR c.name ILIKE $9 OR a.name ILIKE $9 OR d.name ILIKE $9) ORDER BY {order_clause} LIMIT $10 OFFSET $11"
         );
-        let rows = sqlx::query(&sql)
+        // `order_clause` is built only from closed, static enum/value allowlists above;
+        // all user-provided values remain bound parameters.
+        let rows = sqlx::query(sqlx::AssertSqlSafe(sql))
             .bind(workspace.id)
             .bind(filters.month)
             .bind(next_month)
