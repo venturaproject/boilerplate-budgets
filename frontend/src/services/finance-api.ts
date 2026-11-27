@@ -8,6 +8,24 @@ export class FinanceApiError extends Error {
   }
 }
 
+export interface ImportTransactionInput {
+  line: number;
+  idempotency_key: string;
+  account_id: string;
+  category_id: string | null;
+  kind: "income" | "expense" | "transfer";
+  amount_minor: number;
+  budget_exchange_rate_scaled: number | null;
+  occurred_on: string;
+  note: string;
+  transfer_account_id: string | null;
+}
+
+export interface ImportTransactionResult {
+  line: number;
+  status: "imported" | "duplicate" | "invalid" | "failed";
+}
+
 async function request<T>(path: string, init?: RequestInit): Promise<T> {
   const response = await fetch(`/api/v1${path}`, {
     credentials: "same-origin",
@@ -118,6 +136,16 @@ export const financeApi = {
     note: string;
     transfer_account_id: string | null;
   }) => request("/finance/transactions", { method: "POST", body: JSON.stringify(input) }),
+  findImportDuplicates: (transactions: ImportTransactionInput[]) =>
+    request<number[]>("/finance/transactions/import/duplicates", {
+      method: "POST",
+      body: JSON.stringify({ transactions }),
+    }),
+  importTransactions: (transactions: ImportTransactionInput[]) =>
+    request<ImportTransactionResult[]>("/finance/transactions/import", {
+      method: "POST",
+      body: JSON.stringify({ transactions }),
+    }),
   updateTransaction: (id: string, input: {
     account_id: string;
     category_id: string | null;

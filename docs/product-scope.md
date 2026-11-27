@@ -20,7 +20,7 @@ feature parity.
 | Monthly overview and transactions | Authenticated API and persistence; overview connected to the UI |
 | Create, edit, delete, and filter transactions by month | API/UI available |
 | Transaction export | `.xlsx` with applied filters and all result pages |
-| CSV import | Column mapping with common English/Spanish header detection, preview, row validation, and duplicate detection for income, expenses, and transfers |
+| CSV import | Column mapping with common English/Spanish header detection, preview, server-side duplicate detection, and bounded batch import with per-row results for income, expenses, and transfers |
 | Unclassified transaction inbox | Month-filtered income/expense queue; CSV/manual entries may omit a category; exact normalized-note matches suggest a category only when prior classified transactions agree; applying a suggestion requires review and save |
 | Recurring transactions | Separate list and edit routes; filters by state, frequency, and account; bulk Excel export; daily, weekly, monthly, or yearly schedules; pause/resume rules and confirmation before recording an occurrence or skipping it |
 | Savings goals | Workspace-scoped goals linked one-to-one with savings categories; progress sums categorized contributions in the workspace base currency |

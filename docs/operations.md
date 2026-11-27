@@ -165,12 +165,24 @@ step before parsing transactions. Check the required date, type, account,
 category, amount, and note mappings; destination is used for transfers.
 
 **Prepare preview** validates each row, checks existing transactions for
-duplicates, and leaves likely duplicates unchecked. Review and select rows
-before confirming import. Category may be left blank to send an income or
-expense to the unclassified inbox; transfers remain uncategorized by design.
+duplicates on the server, and leaves likely duplicates unchecked. Review and
+select rows before confirming import. Selected rows are sent in bounded batches;
+the API revalidates duplicates and returns a result for each row. Each row has a
+workspace-scoped idempotency key, stored separately from the transaction, so
+request retries replay the original outcome without permanently marking equal
+transactions as the same request. A transaction-scoped lock and duplicate check
+protect concurrent imports. Successful rows remain successful if another row
+fails. Category may
+be left blank to send an income or expense to the unclassified inbox; transfers
+remain uncategorized by design.
 Invalid rows cannot be selected. The provided CSV
 template remains the simplest format; mapping supports alternate header names,
 not arbitrary date formats or translated transaction type values.
+
+Nginx applies separate per-IP limits to login (5 requests/minute with a burst
+of 3) and OAuth token issuance (10 requests/minute with a burst of 5), in
+addition to the general API limit. These edge limits are not a substitute for
+keeping the API private behind the trusted proxy in a deployment.
 
 ## Recurring transactions
 

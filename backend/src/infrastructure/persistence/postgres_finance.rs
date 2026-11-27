@@ -5,10 +5,11 @@ use uuid::Uuid;
 use crate::domain::{
     budget::{Currency, TransactionKind},
     finance::{
-        AccountReportLine, BudgetCategory, BudgetPlanLine, CategoryKind, CategoryReportLine,
-        FinanceRepository, FinancialAccount, FinancialReport, FinancialReportFilters,
-        FinancialTransaction, MonthOverview, MonthlyReportLine, RecurrenceFrequency,
-        RecurringTransaction, SavingsGoal, TransactionDraft, TransactionFilters, TransactionPage,
+        AccountReportLine, BudgetCategory, BudgetCurrencyContext, BudgetPlanLine, CategoryKind,
+        CategoryReportLine, FinanceRepository, FinancialAccount, FinancialReport,
+        FinancialReportFilters, FinancialTransaction, ImportTransactionOutcome, MonthOverview,
+        MonthlyReportLine, RecurrenceFrequency, RecurringTransaction, SavingsGoal,
+        TransactionCreation, TransactionDraft, TransactionFilters, TransactionPage,
         TransactionSortField, Workspace,
     },
 };
@@ -23,6 +24,193 @@ impl PostgresFinanceRepository {
     }
 }
 
+impl PostgresFinanceRepository {
+    async fn create_transaction_inner(
+        &self,
+        user_id: Uuid,
+        draft: &TransactionDraft,
+        idempotency: Option<(Uuid, &str)>,
+    ) -> anyhow::Result<TransactionCreation> {
+        let mut tx = self.pool.begin().await?;
+        let source = sqlx::query(
+            "SELECT a.workspace_id,a.currency,w.base_currency FROM workspace_memberships m JOIN financial_accounts a ON a.workspace_id=m.workspace_id JOIN workspaces w ON w.id=a.workspace_id WHERE m.user_id=$1 AND a.id=$2 AND a.archived_at IS NULL LIMIT 1",
+        )
+        .bind(user_id)
+        .bind(draft.account_id)
+        .fetch_optional(&mut *tx)
+        .await?;
+        let Some(source) = source else {
+            tx.rollback().await?;
+            return Ok(TransactionCreation::Rejected);
+        };
+        let workspace_id: Uuid = source.try_get("workspace_id")?;
+        if let Some((key, request_hash)) = idempotency {
+            sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1, 0))")
+                .bind(format!("{workspace_id}:import-key:{key}"))
+                .execute(&mut *tx)
+                .await?;
+            if let Some(existing) = sqlx::query(
+                "SELECT request_hash,result_status FROM transaction_import_idempotency WHERE workspace_id=$1 AND idempotency_key=$2",
+            )
+            .bind(workspace_id)
+            .bind(key)
+            .fetch_optional(&mut *tx)
+            .await?
+            {
+                let existing_hash: String = existing.try_get("request_hash")?;
+                let status: String = existing.try_get("result_status")?;
+                tx.rollback().await?;
+                return Ok(if existing_hash != request_hash {
+                    TransactionCreation::IdempotencyConflict
+                } else if status == "imported" {
+                    TransactionCreation::PreviouslyImported
+                } else {
+                    TransactionCreation::Duplicate
+                });
+            }
+        }
+        let currency: String = source.try_get("currency")?;
+        let currency = currency.trim().to_ascii_uppercase();
+        let base_currency: String = source.try_get("base_currency")?;
+        let base_currency = base_currency.trim().to_ascii_uppercase();
+        if currency != base_currency && draft.budget_exchange_rate_scaled.is_none()
+            || currency == base_currency
+                && draft
+                    .budget_exchange_rate_scaled
+                    .is_some_and(|rate| rate != 100000000)
+            || draft.kind == TransactionKind::Transfer
+                && draft.budget_exchange_rate_scaled.is_some()
+        {
+            tx.rollback().await?;
+            return Ok(TransactionCreation::Rejected);
+        }
+        match draft.kind {
+            TransactionKind::Income | TransactionKind::Expense => {
+                let expected = if draft.kind == TransactionKind::Income {
+                    "income"
+                } else {
+                    "expense"
+                };
+                let valid = if let Some(category_id) = draft.category_id {
+                    sqlx::query_scalar(
+                        "SELECT EXISTS(SELECT 1 FROM budget_categories WHERE id=$1 AND workspace_id=$2 AND archived_at IS NULL AND (($3='income' AND kind='income') OR ($3='expense' AND kind IN ('expense','savings'))))",
+                    )
+                    .bind(category_id)
+                    .bind(workspace_id)
+                    .bind(expected)
+                    .fetch_one(&mut *tx)
+                    .await?
+                } else {
+                    true
+                };
+                if !valid || draft.transfer_account_id.is_some() {
+                    tx.rollback().await?;
+                    return Ok(TransactionCreation::Rejected);
+                }
+            }
+            TransactionKind::Transfer => {
+                let destination = sqlx::query(
+                    "SELECT id,currency FROM financial_accounts WHERE id=$1 AND workspace_id=$2 AND archived_at IS NULL",
+                )
+                .bind(draft.transfer_account_id)
+                .bind(workspace_id)
+                .fetch_optional(&mut *tx)
+                .await?;
+                let Some(destination) = destination else {
+                    tx.rollback().await?;
+                    return Ok(TransactionCreation::Rejected);
+                };
+                let destination_id: Uuid = destination.try_get("id")?;
+                let destination_currency: String = destination.try_get("currency")?;
+                if destination_id == draft.account_id
+                    || destination_currency.trim().to_ascii_uppercase() != currency
+                    || draft.category_id.is_some()
+                {
+                    tx.rollback().await?;
+                    return Ok(TransactionCreation::Rejected);
+                }
+            }
+        }
+        let kind = transaction_kind_str(draft.kind);
+        sqlx::query(
+            "SELECT pg_advisory_xact_lock(hashtextextended(jsonb_build_array($1::uuid,$2::date,$3::text,$4::uuid,$5::uuid,$6::uuid,$7::bigint,lower(btrim($8)))::text,0))",
+        )
+            .bind(workspace_id)
+            .bind(draft.occurred_on)
+            .bind(kind)
+            .bind(draft.account_id)
+            .bind(draft.category_id)
+            .bind(draft.transfer_account_id)
+            .bind(draft.amount_minor)
+            .bind(&draft.note)
+            .execute(&mut *tx)
+            .await?;
+        if let Some((key, request_hash)) = idempotency {
+            let duplicate: bool = sqlx::query_scalar(
+                "SELECT EXISTS(SELECT 1 FROM transactions WHERE workspace_id=$1 AND occurred_on=$2 AND kind=$3 AND account_id=$4 AND category_id IS NOT DISTINCT FROM $5 AND transfer_account_id IS NOT DISTINCT FROM $6 AND amount_minor=$7 AND lower(btrim(note))=lower(btrim($8)))",
+            )
+            .bind(workspace_id)
+            .bind(draft.occurred_on)
+            .bind(kind)
+            .bind(draft.account_id)
+            .bind(draft.category_id)
+            .bind(draft.transfer_account_id)
+            .bind(draft.amount_minor)
+            .bind(&draft.note)
+            .fetch_one(&mut *tx)
+            .await?;
+            if duplicate {
+                sqlx::query(
+                    "INSERT INTO transaction_import_idempotency(workspace_id,idempotency_key,request_hash,result_status) VALUES($1,$2,$3,'duplicate')",
+                )
+                .bind(workspace_id)
+                .bind(key)
+                .bind(request_hash)
+                .execute(&mut *tx)
+                .await?;
+                tx.commit().await?;
+                return Ok(TransactionCreation::Duplicate);
+            }
+        }
+        let row = sqlx::query(
+            "INSERT INTO transactions(workspace_id,account_id,category_id,kind,amount_minor,currency,occurred_on,note,transfer_account_id,budget_amount_minor,budget_exchange_rate_scaled) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11) RETURNING id",
+        )
+        .bind(workspace_id)
+        .bind(draft.account_id)
+        .bind(draft.category_id)
+        .bind(kind)
+        .bind(draft.amount_minor)
+        .bind(&currency)
+        .bind(draft.occurred_on)
+        .bind(&draft.note)
+        .bind(draft.transfer_account_id)
+        .bind(draft.budget_amount_minor)
+        .bind(draft.budget_exchange_rate_scaled)
+        .fetch_one(&mut *tx)
+        .await?;
+        let id: Uuid = row.try_get("id")?;
+        if let Some((key, request_hash)) = idempotency {
+            sqlx::query(
+                "INSERT INTO transaction_import_idempotency(workspace_id,idempotency_key,request_hash,result_status) VALUES($1,$2,$3,'imported')",
+            )
+            .bind(workspace_id)
+            .bind(key)
+            .bind(request_hash)
+            .execute(&mut *tx)
+            .await?;
+        }
+        let row = sqlx::query(
+            "SELECT t.id,t.account_id,a.name AS account_name,t.category_id,c.name AS category_name,NULL::UUID AS suggested_category_id,NULL::TEXT AS suggested_category_name,t.kind,t.amount_minor,t.currency,t.budget_amount_minor,t.budget_exchange_rate_scaled,t.occurred_on,t.note,t.transfer_account_id,d.name AS transfer_account_name FROM transactions t JOIN financial_accounts a ON a.id=t.account_id LEFT JOIN budget_categories c ON c.id=t.category_id LEFT JOIN financial_accounts d ON d.id=t.transfer_account_id WHERE t.id=$1",
+        )
+        .bind(id)
+        .fetch_one(&mut *tx)
+        .await?;
+        let created = transaction_from_row(&row)?;
+        tx.commit().await?;
+        Ok(TransactionCreation::Created(Box::new(created)))
+    }
+}
+
 #[async_trait::async_trait]
 impl FinanceRepository for PostgresFinanceRepository {
     async fn workspace_for_user(&self, user_id: Uuid) -> anyhow::Result<Option<Workspace>> {
@@ -33,6 +221,44 @@ impl FinanceRepository for PostgresFinanceRepository {
         .fetch_optional(&self.pool)
         .await?;
         row.as_ref().map(workspace_from_row).transpose()
+    }
+
+    async fn budget_currency_context(
+        &self,
+        user_id: Uuid,
+    ) -> anyhow::Result<Option<BudgetCurrencyContext>> {
+        let rows = sqlx::query(
+            "SELECT w.base_currency,a.id AS account_id,a.currency AS account_currency FROM workspace_memberships m JOIN workspaces w ON w.id=m.workspace_id LEFT JOIN financial_accounts a ON a.workspace_id=w.id AND a.archived_at IS NULL WHERE m.user_id=$1 ORDER BY (m.role='owner') DESC,m.created_at,a.name",
+        )
+        .bind(user_id)
+        .fetch_all(&self.pool)
+        .await?;
+        let Some(first) = rows.first() else {
+            return Ok(None);
+        };
+        let base_currency = Currency::new(
+            first
+                .try_get::<String, _>("base_currency")?
+                .trim()
+                .to_ascii_uppercase(),
+        )
+        .map_err(|_| anyhow::anyhow!("Invalid workspace currency in database"))?;
+        let mut account_currencies = Vec::with_capacity(rows.len());
+        for row in rows {
+            if let Some(account_id) = row.try_get::<Option<Uuid>, _>("account_id")? {
+                let currency = Currency::new(
+                    row.try_get::<String, _>("account_currency")?
+                        .trim()
+                        .to_ascii_uppercase(),
+                )
+                .map_err(|_| anyhow::anyhow!("Invalid account currency in database"))?;
+                account_currencies.push((account_id, currency));
+            }
+        }
+        Ok(Some(BudgetCurrencyContext {
+            base_currency,
+            account_currencies,
+        }))
     }
 
     async fn list_categories(&self, user_id: Uuid) -> anyhow::Result<Vec<BudgetCategory>> {
@@ -368,108 +594,95 @@ impl FinanceRepository for PostgresFinanceRepository {
         user_id: Uuid,
         draft: &TransactionDraft,
     ) -> anyhow::Result<Option<FinancialTransaction>> {
-        let mut tx = self.pool.begin().await?;
-        let source = sqlx::query(
-            "SELECT a.workspace_id,a.currency,w.base_currency FROM workspace_memberships m JOIN financial_accounts a ON a.workspace_id=m.workspace_id JOIN workspaces w ON w.id=a.workspace_id WHERE m.user_id=$1 AND a.id=$2 AND a.archived_at IS NULL LIMIT 1",
+        match self.create_transaction_inner(user_id, draft, None).await? {
+            TransactionCreation::Created(transaction) => Ok(Some(*transaction)),
+            TransactionCreation::Duplicate
+            | TransactionCreation::Rejected
+            | TransactionCreation::PreviouslyImported
+            | TransactionCreation::IdempotencyConflict => Ok(None),
+        }
+    }
+
+    async fn create_import_transaction(
+        &self,
+        user_id: Uuid,
+        idempotency_key: Uuid,
+        draft: &TransactionDraft,
+        request_hash: &str,
+    ) -> anyhow::Result<ImportTransactionOutcome> {
+        match self
+            .create_transaction_inner(user_id, draft, Some((idempotency_key, request_hash)))
+            .await?
+        {
+            TransactionCreation::Created(_) | TransactionCreation::PreviouslyImported => {
+                Ok(ImportTransactionOutcome::Imported)
+            }
+            TransactionCreation::Duplicate => Ok(ImportTransactionOutcome::Duplicate),
+            TransactionCreation::Rejected => Ok(ImportTransactionOutcome::Invalid),
+            TransactionCreation::IdempotencyConflict => {
+                Ok(ImportTransactionOutcome::IdempotencyConflict)
+            }
+        }
+    }
+
+    async fn find_duplicate_transactions(
+        &self,
+        user_id: Uuid,
+        candidates: &[(u32, TransactionDraft)],
+    ) -> anyhow::Result<Vec<u32>> {
+        if candidates.is_empty() {
+            return Ok(Vec::new());
+        }
+        let lines: Vec<i32> = candidates.iter().map(|(line, _)| *line as i32).collect();
+        let dates: Vec<NaiveDate> = candidates
+            .iter()
+            .map(|(_, draft)| draft.occurred_on)
+            .collect();
+        let kinds: Vec<&str> = candidates
+            .iter()
+            .map(|(_, draft)| transaction_kind_str(draft.kind))
+            .collect();
+        let account_ids: Vec<Uuid> = candidates
+            .iter()
+            .map(|(_, draft)| draft.account_id)
+            .collect();
+        let category_ids: Vec<Option<Uuid>> = candidates
+            .iter()
+            .map(|(_, draft)| draft.category_id)
+            .collect();
+        let transfer_account_ids: Vec<Option<Uuid>> = candidates
+            .iter()
+            .map(|(_, draft)| draft.transfer_account_id)
+            .collect();
+        let amounts: Vec<i64> = candidates
+            .iter()
+            .map(|(_, draft)| draft.amount_minor)
+            .collect();
+        let notes: Vec<&str> = candidates
+            .iter()
+            .map(|(_, draft)| draft.note.as_str())
+            .collect();
+        let rows = sqlx::query(
+            "SELECT candidate.line, EXISTS(SELECT 1 FROM transactions t JOIN workspace_memberships m ON m.workspace_id=t.workspace_id WHERE m.user_id=$1 AND t.occurred_on=candidate.occurred_on AND t.kind=candidate.kind AND t.account_id=candidate.account_id AND t.category_id IS NOT DISTINCT FROM candidate.category_id AND t.transfer_account_id IS NOT DISTINCT FROM candidate.transfer_account_id AND t.amount_minor=candidate.amount_minor AND lower(btrim(t.note))=lower(btrim(candidate.note))) AS duplicate FROM unnest($2::int[],$3::date[],$4::text[],$5::uuid[],$6::uuid[],$7::uuid[],$8::bigint[],$9::text[]) AS candidate(line,occurred_on,kind,account_id,category_id,transfer_account_id,amount_minor,note)",
         )
         .bind(user_id)
-        .bind(draft.account_id)
-        .fetch_optional(&mut *tx)
+        .bind(lines)
+        .bind(dates)
+        .bind(kinds)
+        .bind(account_ids)
+        .bind(category_ids)
+        .bind(transfer_account_ids)
+        .bind(amounts)
+        .bind(notes)
+        .fetch_all(&self.pool)
         .await?;
-        let Some(source) = source else {
-            tx.rollback().await?;
-            return Ok(None);
-        };
-        let workspace_id: Uuid = source.try_get("workspace_id")?;
-        let currency: String = source.try_get("currency")?;
-        let currency = currency.trim().to_ascii_uppercase();
-        let base_currency: String = source.try_get("base_currency")?;
-        let base_currency = base_currency.trim().to_ascii_uppercase();
-        if currency != base_currency && draft.budget_exchange_rate_scaled.is_none()
-            || currency == base_currency
-                && draft
-                    .budget_exchange_rate_scaled
-                    .is_some_and(|rate| rate != 100000000)
-            || draft.kind == TransactionKind::Transfer
-                && draft.budget_exchange_rate_scaled.is_some()
-        {
-            tx.rollback().await?;
-            return Ok(None);
-        }
-        match draft.kind {
-            TransactionKind::Income | TransactionKind::Expense => {
-                let expected = if draft.kind == TransactionKind::Income {
-                    "income"
-                } else {
-                    "expense"
-                };
-                let valid = if let Some(category_id) = draft.category_id {
-                    sqlx::query_scalar(
-                        "SELECT EXISTS(SELECT 1 FROM budget_categories WHERE id=$1 AND workspace_id=$2 AND archived_at IS NULL AND (($3='income' AND kind='income') OR ($3='expense' AND kind IN ('expense','savings'))))",
-                    )
-                    .bind(category_id)
-                    .bind(workspace_id)
-                    .bind(expected)
-                    .fetch_one(&mut *tx)
-                    .await?
-                } else {
-                    true
-                };
-                if !valid || draft.transfer_account_id.is_some() {
-                    tx.rollback().await?;
-                    return Ok(None);
-                }
-            }
-            TransactionKind::Transfer => {
-                let destination = sqlx::query(
-                    "SELECT id,currency FROM financial_accounts WHERE id=$1 AND workspace_id=$2 AND archived_at IS NULL",
-                )
-                .bind(draft.transfer_account_id)
-                .bind(workspace_id)
-                .fetch_optional(&mut *tx)
-                .await?;
-                let Some(destination) = destination else {
-                    tx.rollback().await?;
-                    return Ok(None);
-                };
-                let destination_id: Uuid = destination.try_get("id")?;
-                let destination_currency: String = destination.try_get("currency")?;
-                if destination_id == draft.account_id
-                    || destination_currency.trim().to_ascii_uppercase() != currency
-                    || draft.category_id.is_some()
-                {
-                    tx.rollback().await?;
-                    return Ok(None);
-                }
+        let mut duplicates = Vec::new();
+        for row in rows {
+            if row.try_get::<bool, _>("duplicate")? {
+                duplicates.push(row.try_get::<i32, _>("line")? as u32);
             }
         }
-        let kind = transaction_kind_str(draft.kind);
-        let row = sqlx::query(
-            "INSERT INTO transactions(workspace_id,account_id,category_id,kind,amount_minor,currency,occurred_on,note,transfer_account_id,budget_amount_minor,budget_exchange_rate_scaled) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11) RETURNING id",
-        )
-        .bind(workspace_id)
-        .bind(draft.account_id)
-        .bind(draft.category_id)
-        .bind(kind)
-        .bind(draft.amount_minor)
-        .bind(&currency)
-        .bind(draft.occurred_on)
-        .bind(&draft.note)
-        .bind(draft.transfer_account_id)
-        .bind(draft.budget_amount_minor)
-        .bind(draft.budget_exchange_rate_scaled)
-        .fetch_one(&mut *tx)
-        .await?;
-        let id: Uuid = row.try_get("id")?;
-        let row = sqlx::query(
-            "SELECT t.id,t.account_id,a.name AS account_name,t.category_id,c.name AS category_name,NULL::UUID AS suggested_category_id,NULL::TEXT AS suggested_category_name,t.kind,t.amount_minor,t.currency,t.budget_amount_minor,t.budget_exchange_rate_scaled,t.occurred_on,t.note,t.transfer_account_id,d.name AS transfer_account_name FROM transactions t JOIN financial_accounts a ON a.id=t.account_id LEFT JOIN budget_categories c ON c.id=t.category_id LEFT JOIN financial_accounts d ON d.id=t.transfer_account_id WHERE t.id=$1",
-        )
-        .bind(id)
-        .fetch_one(&mut *tx)
-        .await?;
-        let created = transaction_from_row(&row)?;
-        tx.commit().await?;
-        Ok(Some(created))
+        Ok(duplicates)
     }
 
     async fn update_transaction(

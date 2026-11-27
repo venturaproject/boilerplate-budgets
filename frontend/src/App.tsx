@@ -10,7 +10,7 @@ import { ScreenLoading, SessionError, SessionLoading } from "./components/Sessio
 import type { ImportRow } from "./components/TransactionImportPage";
 import { useI18n, type MessageKey } from "./i18n";
 import { authApi, HttpError } from "./services/auth-api";
-import { financeApi } from "./services/finance-api";
+import { financeApi, type ImportTransactionInput, type ImportTransactionResult } from "./services/finance-api";
 import { exportRecurringXlsx, exportTransactionsXlsx } from "./lib/finance-export";
 import { ACCOUNT_ROLE, type Account, type BudgetCategory, type BudgetPlanLine, type FinancialAccount, type FinancialTransaction, type TransactionFilters, type UserCreateInput } from "./types";
 
@@ -41,6 +41,21 @@ function monthFromSearch(search: string): Date | null {
   if (!value || !/^\d{4}-\d{2}$/.test(value)) return null;
   const [year, monthIndex] = value.split("-").map(Number);
   return monthIndex >= 1 && monthIndex <= 12 ? new Date(year, monthIndex - 1, 1) : null;
+}
+
+function importPayload(row: ImportRow): ImportTransactionInput {
+  return {
+    line: row.line,
+    idempotency_key: row.idempotencyKey,
+    account_id: row.account.id,
+    category_id: row.kind === "transfer" ? null : row.category?.id ?? null,
+    kind: row.kind,
+    amount_minor: row.amountMinor,
+    budget_exchange_rate_scaled: row.exchangeRateScaled,
+    occurred_on: row.date,
+    note: row.note,
+    transfer_account_id: row.kind === "transfer" ? row.transferAccount?.id ?? null : null,
+  };
 }
 
 const adminRoutePages: Record<string, AdminPage> = {
@@ -569,37 +584,18 @@ export default function App() {
     toast.success(t("copyPlanSuccess"));
   }
 
-  async function findImportDuplicates(rows: ImportRow[]): Promise<FinancialTransaction[]> {
-    const months = [...new Set(rows.map((row) => row.date.slice(0, 7)))];
-    if (months.length > 36) throw new Error("csvTooManyMonths");
-    const pages = await Promise.all(months.map(async (monthKey) => {
-      const month = `${monthKey}-01`;
-      const first = await financeApi.transactions(month, {
-      query: "", kind: "", account_id: "", category_id: "", unclassified: false, date_from: "", date_to: "", page: 1, page_size: 100, sort_by: "", sort_order: "desc",
-      });
-      const results = [...first.items];
-      for (let page = 2; page <= first.total_pages; page += 1) {
-        const next = await financeApi.transactions(month, {
-          query: "", kind: "", account_id: "", category_id: "", unclassified: false, date_from: "", date_to: "", page, page_size: 100, sort_by: "", sort_order: "desc",
-        });
-        results.push(...next.items);
-      }
-      return results;
-    }));
-    return pages.flat();
+  async function findImportDuplicates(rows: ImportRow[]): Promise<number[]> {
+    if (rows.length === 0) return [];
+    const candidates = rows.map(importPayload);
+    const duplicateLines: number[] = [];
+    for (let index = 0; index < candidates.length; index += 250) {
+      duplicateLines.push(...await financeApi.findImportDuplicates(candidates.slice(index, index + 250)));
+    }
+    return duplicateLines;
   }
 
-  async function importTransaction(row: ImportRow) {
-    await financeApi.createTransaction({
-      account_id: row.account.id,
-      category_id: row.kind === "transfer" ? null : row.category?.id ?? null,
-      kind: row.kind,
-      amount_minor: row.amountMinor,
-      budget_exchange_rate_scaled: row.exchangeRateScaled,
-      occurred_on: row.date,
-      note: row.note,
-      transfer_account_id: row.kind === "transfer" ? row.transferAccount?.id ?? null : null,
-    });
+  async function importTransactions(rows: ImportTransactionInput[]): Promise<ImportTransactionResult[]> {
+    return financeApi.importTransactions(rows);
   }
 
   async function processRecurringTransaction(id: string, action: "record" | "skip") {
@@ -621,7 +617,7 @@ export default function App() {
       currency={overview?.currency ?? "EUR"}
       onBack={() => { setImportingTransactions(false); void reloadMonth(); }}
       onFindDuplicates={findImportDuplicates}
-      onImport={importTransaction}
+      onImport={importTransactions}
     />;
     if (activeFinanceEditor) {
       const editorPage = <FinanceEditorPage

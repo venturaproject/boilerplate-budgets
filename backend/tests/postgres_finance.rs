@@ -3,8 +3,8 @@ use boilerplate_budgets::{
     domain::{
         budget::{Currency, TransactionKind},
         finance::{
-            FinanceRepository, FinancialReportFilters, RecurrenceFrequency, TransactionDraft,
-            TransactionFilters, TransactionSortField,
+            FinanceRepository, FinancialReportFilters, ImportTransactionOutcome,
+            RecurrenceFrequency, TransactionDraft, TransactionFilters, TransactionSortField,
         },
     },
     infrastructure::persistence::postgres_finance::PostgresFinanceRepository,
@@ -1296,6 +1296,27 @@ async fn foreign_currency_transactions_use_fixed_budget_conversion_and_preserve_
     assert_eq!(movement.currency.code(), "USD");
     assert_eq!(movement.budget_amount_minor, Some(10_800));
     assert_eq!(movement.budget_exchange_rate_scaled, Some(108_000_000));
+    let duplicates = repository
+        .find_duplicate_transactions(
+            user_id,
+            &[(
+                12,
+                TransactionDraft {
+                    account_id: usd.id,
+                    category_id: Some(category.id),
+                    kind: TransactionKind::Expense,
+                    amount_minor: 10_000,
+                    budget_amount_minor: None,
+                    budget_exchange_rate_scaled: Some(108_000_000),
+                    occurred_on: NaiveDate::from_ymd_opt(2026, 11, 10).unwrap(),
+                    note: " foreign expense ".into(),
+                    transfer_account_id: None,
+                },
+            )],
+        )
+        .await
+        .unwrap();
+    assert_eq!(duplicates, vec![12]);
     let overview = repository
         .month_overview(user_id, month)
         .await
@@ -1323,6 +1344,102 @@ async fn foreign_currency_transactions_use_fixed_budget_conversion_and_preserve_
         .unwrap()
         .unwrap();
     assert_eq!(rounded.budget_amount_minor, Some(2));
+    let idempotent_draft = TransactionDraft {
+        account_id: usd.id,
+        category_id: Some(category.id),
+        kind: TransactionKind::Expense,
+        amount_minor: 4_321,
+        budget_amount_minor: Some(4_667),
+        budget_exchange_rate_scaled: Some(108_000_000),
+        occurred_on: NaiveDate::from_ymd_opt(2026, 11, 12).unwrap(),
+        note: "Idempotency race".into(),
+        transfer_account_id: None,
+    };
+    let fingerprint = "a".repeat(64);
+    let idempotency_key = Uuid::new_v4();
+    let (first, second) = tokio::join!(
+        repository.create_import_transaction(
+            user_id,
+            idempotency_key,
+            &idempotent_draft,
+            &fingerprint
+        ),
+        repository.create_import_transaction(
+            user_id,
+            idempotency_key,
+            &idempotent_draft,
+            &fingerprint
+        ),
+    );
+    let outcomes = [first.unwrap(), second.unwrap()];
+    assert!(
+        outcomes
+            .iter()
+            .all(|outcome| *outcome == ImportTransactionOutcome::Imported)
+    );
+    let imported_count: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM transactions WHERE workspace_id=$1 AND note='Idempotency race'",
+    )
+    .bind(workspace_id)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(imported_count, 1);
+    assert_eq!(
+        repository
+            .create_import_transaction(user_id, idempotency_key, &idempotent_draft, &fingerprint)
+            .await
+            .unwrap(),
+        ImportTransactionOutcome::Imported
+    );
+    let mut changed_request = idempotent_draft.clone();
+    changed_request.note.push_str(" changed");
+    assert_eq!(
+        repository
+            .create_import_transaction(user_id, idempotency_key, &changed_request, &"b".repeat(64),)
+            .await
+            .unwrap(),
+        ImportTransactionOutcome::IdempotencyConflict
+    );
+    assert_eq!(
+        repository
+            .create_import_transaction(user_id, Uuid::new_v4(), &idempotent_draft, &fingerprint,)
+            .await
+            .unwrap(),
+        ImportTransactionOutcome::Duplicate
+    );
+    let mut racing_duplicate = idempotent_draft.clone();
+    racing_duplicate.occurred_on = NaiveDate::from_ymd_opt(2026, 11, 13).unwrap();
+    racing_duplicate.note = "Concurrent duplicate".into();
+    let (first, second) = tokio::join!(
+        repository.create_import_transaction(
+            user_id,
+            Uuid::new_v4(),
+            &racing_duplicate,
+            &fingerprint,
+        ),
+        repository.create_import_transaction(
+            user_id,
+            Uuid::new_v4(),
+            &racing_duplicate,
+            &fingerprint,
+        ),
+    );
+    let outcomes = [first.unwrap(), second.unwrap()];
+    assert_eq!(
+        outcomes
+            .iter()
+            .filter(|outcome| **outcome == ImportTransactionOutcome::Imported)
+            .count(),
+        1
+    );
+    assert_eq!(
+        outcomes
+            .iter()
+            .filter(|outcome| **outcome == ImportTransactionOutcome::Duplicate)
+            .count(),
+        1
+    );
     let report = repository
         .financial_report(
             user_id,
@@ -1336,7 +1453,7 @@ async fn foreign_currency_transactions_use_fixed_budget_conversion_and_preserve_
         .await
         .unwrap()
         .unwrap();
-    assert_eq!(report.expense_minor, 10_802);
+    assert_eq!(report.expense_minor, 20_136);
     assert_eq!(report.currency.code(), "EUR");
 
     sqlx::query(
@@ -1353,7 +1470,7 @@ async fn foreign_currency_transactions_use_fixed_budget_conversion_and_preserve_
         .await
         .unwrap()
         .unwrap();
-    assert_eq!(overview.expense_minor, 10_802);
+    assert_eq!(overview.expense_minor, 20_136);
     assert_eq!(overview.unconverted_transactions_count, 1);
 }
 

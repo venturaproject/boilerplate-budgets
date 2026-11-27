@@ -102,6 +102,74 @@ pub(in crate::infrastructure::http) async fn create_transaction(
     Ok((StatusCode::CREATED, Json(TransactionResponse::from(item))))
 }
 
+pub(in crate::infrastructure::http) async fn find_import_duplicates(
+    State(state): State<HttpState>,
+    headers: HeaderMap,
+    Json(input): Json<ImportTransactionsInput>,
+) -> Result<Json<Vec<u32>>, FinanceApiError> {
+    let user_id = finance_user(&state, &headers, "transactions:write").await?;
+    let candidates = import_candidates(input.transactions)?;
+    state
+        .finance
+        .find_import_duplicates(user_id, &candidates)
+        .await
+        .map(Json)
+        .map_err(FinanceApiError::Finance)
+}
+
+pub(in crate::infrastructure::http) async fn import_transactions(
+    State(state): State<HttpState>,
+    headers: HeaderMap,
+    Json(input): Json<ImportTransactionsInput>,
+) -> Result<Json<Vec<ImportTransactionResultResponse>>, FinanceApiError> {
+    let user_id = finance_user(&state, &headers, "transactions:write").await?;
+    let candidates = import_candidates(input.transactions)?;
+    let results = state
+        .finance
+        .import_transactions(user_id, candidates)
+        .await
+        .map_err(FinanceApiError::Finance)?;
+    Ok(Json(
+        results
+            .into_iter()
+            .map(|result| ImportTransactionResultResponse {
+                line: result.line,
+                status: result.status.as_str().to_owned(),
+            })
+            .collect(),
+    ))
+}
+
+fn import_candidates(
+    rows: Vec<ImportTransactionInput>,
+) -> Result<Vec<(u32, Uuid, TransactionDraft)>, FinanceApiError> {
+    rows.into_iter()
+        .map(|row| {
+            let kind = match row.kind.as_str() {
+                "income" => TransactionKind::Income,
+                "expense" => TransactionKind::Expense,
+                "transfer" => TransactionKind::Transfer,
+                _ => return Err(FinanceApiError::Finance(FinanceError::InvalidInput)),
+            };
+            Ok((
+                row.line,
+                row.idempotency_key,
+                TransactionDraft {
+                    account_id: row.account_id,
+                    category_id: row.category_id,
+                    kind,
+                    amount_minor: row.amount_minor,
+                    budget_amount_minor: None,
+                    budget_exchange_rate_scaled: row.budget_exchange_rate_scaled,
+                    occurred_on: row.occurred_on,
+                    note: row.note,
+                    transfer_account_id: row.transfer_account_id,
+                },
+            ))
+        })
+        .collect()
+}
+
 pub(in crate::infrastructure::http) async fn list_recurring_transactions(
     State(state): State<HttpState>,
     headers: HeaderMap,

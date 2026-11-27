@@ -465,6 +465,32 @@ struct CreateTransaction {
 }
 
 #[derive(Deserialize)]
+struct ImportTransactionsInput {
+    transactions: Vec<ImportTransactionInput>,
+}
+
+#[derive(Deserialize)]
+struct ImportTransactionInput {
+    line: u32,
+    idempotency_key: Uuid,
+    account_id: Uuid,
+    category_id: Option<Uuid>,
+    kind: String,
+    amount_minor: i64,
+    #[serde(default)]
+    budget_exchange_rate_scaled: Option<i64>,
+    occurred_on: NaiveDate,
+    note: String,
+    transfer_account_id: Option<Uuid>,
+}
+
+#[derive(Serialize)]
+struct ImportTransactionResultResponse {
+    line: u32,
+    status: String,
+}
+
+#[derive(Deserialize)]
 struct CreateRecurringTransaction {
     account_id: Uuid,
     category_id: Option<Uuid>,
@@ -980,6 +1006,14 @@ pub fn router(
         .route(
             "/api/v1/finance/transactions",
             get(list_financial_transactions).post(create_transaction),
+        )
+        .route(
+            "/api/v1/finance/transactions/import",
+            post(import_transactions),
+        )
+        .route(
+            "/api/v1/finance/transactions/import/duplicates",
+            post(find_import_duplicates),
         )
         .route(
             "/api/v1/finance/transactions/{id}",

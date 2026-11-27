@@ -97,6 +97,23 @@ pub struct FinancialTransaction {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
+pub enum TransactionCreation {
+    Created(Box<FinancialTransaction>),
+    Duplicate,
+    Rejected,
+    PreviouslyImported,
+    IdempotencyConflict,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ImportTransactionOutcome {
+    Imported,
+    Duplicate,
+    Invalid,
+    IdempotencyConflict,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct TransactionDraft {
     pub account_id: Uuid,
     pub category_id: Option<Uuid>,
@@ -107,6 +124,12 @@ pub struct TransactionDraft {
     pub occurred_on: NaiveDate,
     pub note: String,
     pub transfer_account_id: Option<Uuid>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct BudgetCurrencyContext {
+    pub base_currency: Currency,
+    pub account_currencies: Vec<(Uuid, Currency)>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -236,6 +259,10 @@ pub struct FinancialReportFilters {
 #[async_trait::async_trait]
 pub trait FinanceRepository: Send + Sync {
     async fn workspace_for_user(&self, user_id: Uuid) -> anyhow::Result<Option<Workspace>>;
+    async fn budget_currency_context(
+        &self,
+        user_id: Uuid,
+    ) -> anyhow::Result<Option<BudgetCurrencyContext>>;
     async fn list_categories(&self, user_id: Uuid) -> anyhow::Result<Vec<BudgetCategory>>;
     async fn create_category(
         &self,
@@ -293,6 +320,18 @@ pub trait FinanceRepository: Send + Sync {
         user_id: Uuid,
         draft: &TransactionDraft,
     ) -> anyhow::Result<Option<FinancialTransaction>>;
+    async fn create_import_transaction(
+        &self,
+        user_id: Uuid,
+        idempotency_key: Uuid,
+        draft: &TransactionDraft,
+        request_hash: &str,
+    ) -> anyhow::Result<ImportTransactionOutcome>;
+    async fn find_duplicate_transactions(
+        &self,
+        user_id: Uuid,
+        candidates: &[(u32, TransactionDraft)],
+    ) -> anyhow::Result<Vec<u32>>;
     async fn update_transaction(
         &self,
         user_id: Uuid,

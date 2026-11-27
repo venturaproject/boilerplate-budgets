@@ -1,9 +1,10 @@
 import { useRef, useState } from "react";
 import { ArrowLeft, FileUp } from "lucide-react";
 import { toast } from "sonner";
-import type { BudgetCategory, FinancialAccount, FinancialTransaction } from "../types";
+import type { BudgetCategory, FinancialAccount } from "../types";
 import { useI18n, type MessageKey } from "../i18n";
 import { parseMinorUnits } from "../lib/money";
+import type { ImportTransactionInput, ImportTransactionResult } from "../services/finance-api";
 import { Button } from "./ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "./ui/card";
 import { Label } from "./ui/label";
@@ -40,6 +41,7 @@ function guessCsvMapping(headers: string[]): CsvMapping {
 
 export interface ImportRow {
   line: number;
+  idempotencyKey: string;
   date: string;
   kind: "income" | "expense" | "transfer";
   account: FinancialAccount;
@@ -89,8 +91,8 @@ export function TransactionImportPage({ accounts, categories, currency, onBack, 
   categories: BudgetCategory[];
   currency: string;
   onBack: () => void;
-  onFindDuplicates: (rows: ImportRow[]) => Promise<FinancialTransaction[]>;
-  onImport: (row: ImportRow) => Promise<void>;
+  onFindDuplicates: (rows: ImportRow[]) => Promise<number[]>;
+  onImport: (rows: ImportTransactionInput[]) => Promise<ImportTransactionResult[]>;
 }) {
   const { t } = useI18n();
   const input = useRef<HTMLInputElement>(null);
@@ -158,16 +160,15 @@ export function TransactionImportPage({ accounts, categories, currency, onBack, 
         else if (rowKind === "transfer" && (!transferAccount || transferAccount.id === account?.id)) invalid = t("csvTransferAccountInvalid");
         else if (rowKind !== "transfer" && categoryName && (!category || category.kind !== rowKind)) invalid = t("csvCategoryNotFound");
         else if (amountMinor === null || amountMinor <= 0) invalid = t("csvInvalidAmount");
-        return { line: index + 2, date, kind: rowKind ?? "expense", account: account!, category: rowKind === "transfer" ? null : category, transferAccount: rowKind === "transfer" ? transferAccount ?? null : null, amountMinor: amountMinor ?? 0, exchangeRateScaled: null, note: get("note"), duplicate: false, selected: true, ...(invalid ? { error: invalid, selected: false } : {}) };
+        return { line: index + 2, idempotencyKey: crypto.randomUUID(), date, kind: rowKind ?? "expense", account: account!, category: rowKind === "transfer" ? null : category, transferAccount: rowKind === "transfer" ? transferAccount ?? null : null, amountMinor: amountMinor ?? 0, exchangeRateScaled: null, note: get("note"), duplicate: false, selected: true, ...(invalid ? { error: invalid, selected: false } : {}) };
       });
       const valid = parsed.filter((row) => !row.error);
-      const existing = await onFindDuplicates(valid);
-      const known = new Set(existing.map((item) => [item.occurred_on, item.kind, item.account_id, item.category_id ?? "", item.transfer_account_id ?? "", item.amount_minor, item.note.trim().toLowerCase()].join("|")));
+      const existingDuplicates = new Set(valid.length ? await onFindDuplicates(valid) : []);
       const duplicateKeys = new Set<string>();
       setRows(parsed.map((row) => {
         if (row.error) return row;
         const key = signature(row);
-        const duplicate = known.has(key) || duplicateKeys.has(key);
+        const duplicate = existingDuplicates.has(row.line) || duplicateKeys.has(key);
         duplicateKeys.add(key);
         return { ...row, duplicate, selected: !duplicate };
       }));
@@ -196,15 +197,30 @@ export function TransactionImportPage({ accounts, categories, currency, onBack, 
     setBusy(true); setError(""); setMessage("");
     let imported = 0;
     let failed = 0;
-    for (const row of selected) {
+    const outcomes = new Map<number, ImportTransactionResult["status"]>();
+    for (let start = 0; start < selected.length; start += 250) {
+      const chunk = selected.slice(start, start + 250);
       try {
-        await onImport(row);
-        imported += 1;
+        for (const outcome of await onImport(chunk.map(toImportInput))) {
+          outcomes.set(outcome.line, outcome.status);
+        }
       } catch {
-        failed += 1;
-        setRows((current) => current.map((item) => item.line === row.line ? { ...item, selected: false, error: t("csvImportRowFailed") } : item));
+        chunk.forEach((row) => outcomes.set(row.line, "failed"));
       }
     }
+    for (const row of selected) {
+      const status = outcomes.get(row.line) ?? "failed";
+      if (status === "imported") imported += 1;
+      else if (status !== "duplicate") failed += 1;
+    }
+    setRows((current) => current.map((row) => {
+      const status = outcomes.get(row.line);
+      if (!status) return row;
+      if (status === "imported") return { ...row, selected: false };
+      if (status === "duplicate") return { ...row, selected: false, duplicate: true };
+      if (status === "failed") return { ...row, selected: true };
+      return { ...row, selected: false, error: t("csvImportRowFailed") };
+    }));
     setBusy(false);
     setMessage(`${t("csvImportedCount")} ${imported}`);
     if (imported > 0) toast.success(`${t("csvImportedCount")} ${imported}`);
@@ -269,6 +285,21 @@ export function TransactionImportPage({ accounts, categories, currency, onBack, 
       </CardContent>
     </Card>
   </main>;
+}
+
+function toImportInput(row: ImportRow): ImportTransactionInput {
+  return {
+    line: row.line,
+    idempotency_key: row.idempotencyKey,
+    account_id: row.account.id,
+    category_id: row.kind === "transfer" ? null : row.category?.id ?? null,
+    kind: row.kind,
+    amount_minor: row.amountMinor,
+    budget_exchange_rate_scaled: row.exchangeRateScaled,
+    occurred_on: row.date,
+    note: row.note,
+    transfer_account_id: row.kind === "transfer" ? row.transferAccount?.id ?? null : null,
+  };
 }
 
 function parseRate(value: string): number | null {

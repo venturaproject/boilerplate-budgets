@@ -1,15 +1,17 @@
 use std::sync::Arc;
 
 use chrono::{Datelike, NaiveDate};
+use sha2::{Digest, Sha256};
 use thiserror::Error;
 use uuid::Uuid;
 
 use crate::domain::budget::{BudgetConversion, TransactionKind};
 use crate::domain::finance::{
-    BudgetCategory, CategoryKind, FinanceRepository, FinanceRuleError, FinancialAccount,
-    FinancialReport, FinancialReportFilters, FinancialTransaction, MonthOverview,
-    RecurrenceFrequency, RecurringTransaction, SavingsGoal, TransactionDraft, TransactionFilters,
-    TransactionPage, Workspace, currency, validate_color, validate_name,
+    BudgetCategory, BudgetCurrencyContext, CategoryKind, FinanceRepository, FinanceRuleError,
+    FinancialAccount, FinancialReport, FinancialReportFilters, FinancialTransaction,
+    ImportTransactionOutcome, MonthOverview, RecurrenceFrequency, RecurringTransaction,
+    SavingsGoal, TransactionDraft, TransactionFilters, TransactionPage, Workspace, currency,
+    validate_color, validate_name,
 };
 
 #[derive(Debug, Error)]
@@ -21,6 +23,33 @@ pub enum FinanceError {
     #[error("internal_error")]
     Internal(#[source] anyhow::Error),
 }
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ImportTransactionStatus {
+    Imported,
+    Duplicate,
+    Invalid,
+    Failed,
+}
+
+impl ImportTransactionStatus {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Imported => "imported",
+            Self::Duplicate => "duplicate",
+            Self::Invalid => "invalid",
+            Self::Failed => "failed",
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ImportTransactionResult {
+    pub line: u32,
+    pub status: ImportTransactionStatus,
+}
+
+const MAX_IMPORT_TRANSACTIONS: usize = 250;
 
 impl FinanceError {
     pub fn code(&self) -> &'static str {
@@ -276,12 +305,75 @@ impl FinanceService {
         mut draft: TransactionDraft,
     ) -> Result<FinancialTransaction, FinanceError> {
         validate_transaction_draft(&draft)?;
-        self.prepare_budget_conversion(user_id, &mut draft).await?;
+        let context = self.budget_currency_context(user_id).await?;
+        prepare_budget_conversion(&context, &mut draft)?;
         self.repository
             .create_transaction(user_id, &draft)
             .await
             .map_err(internal)?
             .ok_or(FinanceError::InvalidInput)
+    }
+
+    pub async fn find_import_duplicates(
+        &self,
+        user_id: Uuid,
+        candidates: &[(u32, Uuid, TransactionDraft)],
+    ) -> Result<Vec<u32>, FinanceError> {
+        validate_import_request_candidates(candidates)?;
+        let repository_candidates = candidates
+            .iter()
+            .map(|(line, _, draft)| (*line, draft.clone()))
+            .collect::<Vec<_>>();
+        validate_import_candidates(&repository_candidates)?;
+        self.repository
+            .find_duplicate_transactions(user_id, &repository_candidates)
+            .await
+            .map_err(internal)
+    }
+
+    pub async fn import_transactions(
+        &self,
+        user_id: Uuid,
+        candidates: Vec<(u32, Uuid, TransactionDraft)>,
+    ) -> Result<Vec<ImportTransactionResult>, FinanceError> {
+        validate_import_request_candidates(&candidates)?;
+        let repository_candidates = candidates
+            .iter()
+            .map(|(line, _, draft)| (*line, draft.clone()))
+            .collect::<Vec<_>>();
+        validate_import_candidates(&repository_candidates)?;
+        let context = self.budget_currency_context(user_id).await?;
+        let mut results = Vec::with_capacity(candidates.len());
+        for (line, idempotency_key, mut draft) in candidates {
+            if validate_transaction_draft(&draft).is_err()
+                || prepare_budget_conversion(&context, &mut draft).is_err()
+            {
+                results.push(ImportTransactionResult {
+                    line,
+                    status: ImportTransactionStatus::Invalid,
+                });
+                continue;
+            }
+            let request_hash = import_request_hash(&draft);
+            let status = match self
+                .repository
+                .create_import_transaction(user_id, idempotency_key, &draft, &request_hash)
+                .await
+            {
+                Ok(ImportTransactionOutcome::Imported) => ImportTransactionStatus::Imported,
+                Ok(ImportTransactionOutcome::Duplicate) => ImportTransactionStatus::Duplicate,
+                Ok(ImportTransactionOutcome::Invalid) => ImportTransactionStatus::Invalid,
+                Ok(ImportTransactionOutcome::IdempotencyConflict) => {
+                    ImportTransactionStatus::Failed
+                }
+                Err(error) => {
+                    tracing::error!(error = ?error, import_line = line, "Failed to persist imported transaction");
+                    ImportTransactionStatus::Failed
+                }
+            };
+            results.push(ImportTransactionResult { line, status });
+        }
+        Ok(results)
     }
 
     pub async fn update_transaction(
@@ -291,7 +383,8 @@ impl FinanceService {
         mut draft: TransactionDraft,
     ) -> Result<FinancialTransaction, FinanceError> {
         validate_transaction_draft(&draft)?;
-        self.prepare_budget_conversion(user_id, &mut draft).await?;
+        let context = self.budget_currency_context(user_id).await?;
+        prepare_budget_conversion(&context, &mut draft)?;
         self.repository
             .update_transaction(user_id, transaction_id, &draft)
             .await
@@ -392,7 +485,8 @@ impl FinanceService {
         frequency: RecurrenceFrequency,
     ) -> Result<RecurringTransaction, FinanceError> {
         validate_recurring_draft(&draft)?;
-        self.prepare_budget_conversion(user_id, &mut draft).await?;
+        let context = self.budget_currency_context(user_id).await?;
+        prepare_budget_conversion(&context, &mut draft)?;
         self.repository
             .create_recurring_transaction(user_id, &draft, frequency)
             .await
@@ -429,8 +523,8 @@ impl FinanceService {
         validate_recurring_draft(draft)?;
         let frequency = RecurrenceFrequency::parse(frequency).ok_or(FinanceError::InvalidInput)?;
         let mut prepared_draft = draft.clone();
-        self.prepare_budget_conversion(user_id, &mut prepared_draft)
-            .await?;
+        let context = self.budget_currency_context(user_id).await?;
+        prepare_budget_conversion(&context, &mut prepared_draft)?;
         self.repository
             .update_recurring_transaction(user_id, recurring_id, &prepared_draft, frequency)
             .await
@@ -438,32 +532,15 @@ impl FinanceService {
             .ok_or(FinanceError::NotFound)
     }
 
-    async fn prepare_budget_conversion(
+    async fn budget_currency_context(
         &self,
         user_id: Uuid,
-        draft: &mut TransactionDraft,
-    ) -> Result<(), FinanceError> {
-        let workspace = self.workspace(user_id).await?;
-        let accounts = self
-            .repository
-            .list_accounts(user_id)
+    ) -> Result<BudgetCurrencyContext, FinanceError> {
+        self.repository
+            .budget_currency_context(user_id)
             .await
-            .map_err(internal)?;
-        let account = accounts
-            .iter()
-            .find(|account| account.id == draft.account_id)
-            .ok_or(FinanceError::InvalidInput)?;
-        let conversion = BudgetConversion::calculate(
-            draft.amount_minor,
-            draft.kind,
-            &account.currency,
-            &workspace.base_currency,
-            draft.budget_exchange_rate_scaled,
-        )
-        .map_err(|_| FinanceError::InvalidInput)?;
-        draft.budget_amount_minor = conversion.budget_amount_minor;
-        draft.budget_exchange_rate_scaled = conversion.exchange_rate_scaled;
-        Ok(())
+            .map_err(internal)?
+            .ok_or(FinanceError::NotFound)
     }
 
     pub async fn process_recurring_transaction(
@@ -557,6 +634,29 @@ impl FinanceService {
     }
 }
 
+fn prepare_budget_conversion(
+    context: &BudgetCurrencyContext,
+    draft: &mut TransactionDraft,
+) -> Result<(), FinanceError> {
+    let account_currency = context
+        .account_currencies
+        .iter()
+        .find(|(account_id, _)| *account_id == draft.account_id)
+        .map(|(_, currency)| currency)
+        .ok_or(FinanceError::InvalidInput)?;
+    let conversion = BudgetConversion::calculate(
+        draft.amount_minor,
+        draft.kind,
+        account_currency,
+        &context.base_currency,
+        draft.budget_exchange_rate_scaled,
+    )
+    .map_err(|_| FinanceError::InvalidInput)?;
+    draft.budget_amount_minor = conversion.budget_amount_minor;
+    draft.budget_exchange_rate_scaled = conversion.exchange_rate_scaled;
+    Ok(())
+}
+
 fn validate_transaction_draft(draft: &TransactionDraft) -> Result<(), FinanceError> {
     if draft.amount_minor <= 0 || draft.note.chars().count() > 500 {
         return Err(FinanceError::InvalidInput);
@@ -574,6 +674,68 @@ fn validate_transaction_draft(draft: &TransactionDraft) -> Result<(), FinanceErr
         return Err(FinanceError::InvalidInput);
     }
     Ok(())
+}
+
+fn validate_import_candidates(candidates: &[(u32, TransactionDraft)]) -> Result<(), FinanceError> {
+    if candidates.is_empty() || candidates.len() > MAX_IMPORT_TRANSACTIONS {
+        return Err(FinanceError::InvalidInput);
+    }
+    let mut lines = std::collections::HashSet::with_capacity(candidates.len());
+    if candidates
+        .iter()
+        .any(|(line, _)| *line == 0 || *line > i32::MAX as u32 || !lines.insert(*line))
+    {
+        return Err(FinanceError::InvalidInput);
+    }
+    Ok(())
+}
+
+fn validate_import_request_candidates(
+    candidates: &[(u32, Uuid, TransactionDraft)],
+) -> Result<(), FinanceError> {
+    let repository_candidates = candidates
+        .iter()
+        .map(|(line, _, draft)| (*line, draft.clone()))
+        .collect::<Vec<_>>();
+    validate_import_candidates(&repository_candidates)?;
+    let mut keys = std::collections::HashSet::with_capacity(candidates.len());
+    if candidates.iter().any(|(_, key, _)| !keys.insert(*key)) {
+        return Err(FinanceError::InvalidInput);
+    }
+    Ok(())
+}
+
+fn transaction_kind_key(kind: TransactionKind) -> &'static str {
+    match kind {
+        TransactionKind::Income => "income",
+        TransactionKind::Expense => "expense",
+        TransactionKind::Transfer => "transfer",
+    }
+}
+
+fn import_request_hash(draft: &TransactionDraft) -> String {
+    let parts = [
+        draft.occurred_on.to_string(),
+        transaction_kind_key(draft.kind).to_owned(),
+        draft.account_id.to_string(),
+        draft
+            .category_id
+            .map_or_else(String::new, |id| id.to_string()),
+        draft
+            .transfer_account_id
+            .map_or_else(String::new, |id| id.to_string()),
+        draft.amount_minor.to_string(),
+        draft
+            .budget_exchange_rate_scaled
+            .map_or_else(String::new, |rate| rate.to_string()),
+        draft.note.clone(),
+    ];
+    let mut digest = Sha256::new();
+    for part in parts {
+        digest.update((part.len() as u64).to_be_bytes());
+        digest.update(part.as_bytes());
+    }
+    hex::encode(digest.finalize())
 }
 
 fn validate_recurring_draft(draft: &TransactionDraft) -> Result<(), FinanceError> {
@@ -616,6 +778,32 @@ mod tests {
                 .iter()
                 .find(|(owner, _)| *owner == user_id)
                 .map(|(_, workspace)| workspace.clone()))
+        }
+
+        async fn budget_currency_context(
+            &self,
+            user_id: Uuid,
+        ) -> anyhow::Result<Option<BudgetCurrencyContext>> {
+            let workspaces = self.workspaces.lock().unwrap();
+            let Some((_, workspace)) = workspaces.iter().find(|(owner, _)| *owner == user_id)
+            else {
+                return Ok(None);
+            };
+            let workspace_id = workspace.id;
+            let base_currency = workspace.base_currency.clone();
+            drop(workspaces);
+            let account_currencies = self
+                .accounts
+                .lock()
+                .unwrap()
+                .iter()
+                .filter(|(owner, _)| *owner == workspace_id)
+                .map(|(_, account)| (account.id, account.currency.clone()))
+                .collect();
+            Ok(Some(BudgetCurrencyContext {
+                base_currency,
+                account_currencies,
+            }))
         }
 
         async fn list_categories(&self, user_id: Uuid) -> anyhow::Result<Vec<BudgetCategory>> {
@@ -866,6 +1054,24 @@ mod tests {
             _draft: &TransactionDraft,
         ) -> anyhow::Result<Option<FinancialTransaction>> {
             Ok(None)
+        }
+
+        async fn create_import_transaction(
+            &self,
+            _user_id: Uuid,
+            _idempotency_key: Uuid,
+            _draft: &TransactionDraft,
+            _request_hash: &str,
+        ) -> anyhow::Result<ImportTransactionOutcome> {
+            Ok(ImportTransactionOutcome::Invalid)
+        }
+
+        async fn find_duplicate_transactions(
+            &self,
+            _user_id: Uuid,
+            _candidates: &[(u32, TransactionDraft)],
+        ) -> anyhow::Result<Vec<u32>> {
+            Ok(Vec::new())
         }
 
         async fn update_transaction(
