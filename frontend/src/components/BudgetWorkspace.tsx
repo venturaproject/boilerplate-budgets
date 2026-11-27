@@ -266,21 +266,25 @@ export function BudgetWorkspace({ account, categories, recurringTransactions, ac
     {
       accessorKey: "name",
       header: t("account"),
-      cell: ({ row }) => <span className="font-medium text-zinc-900">{row.original.name}</span>,
+      cell: ({ row }) => <div className="flex min-w-0 items-center gap-3">
+        <span className="grid size-9 shrink-0 place-items-center rounded-lg border border-zinc-200 bg-zinc-50 text-zinc-500"><Wallet className="size-4" aria-hidden="true" /></span>
+        <span className="truncate font-medium text-zinc-900">{row.original.name}</span>
+      </div>,
     },
     {
       accessorKey: "currency",
       header: t("currency"),
+      cell: ({ row }) => <Badge variant="outline" className="font-mono tabular-nums">{row.original.currency}</Badge>,
     },
     {
       accessorKey: "opening_balance_minor",
-      header: t("openingBalance"),
-      cell: ({ row }) => new Intl.NumberFormat(locale, { style: "currency", currency: row.original.currency }).format(row.original.opening_balance_minor / 100),
+      header: () => <span className="block text-right">{t("openingBalance")}</span>,
+      cell: ({ row }) => <span className="block text-right tabular-nums text-zinc-600">{new Intl.NumberFormat(locale, { style: "currency", currency: row.original.currency }).format(row.original.opening_balance_minor / 100)}</span>,
     },
     {
       accessorKey: "current_balance_minor",
-      header: t("currentBalance"),
-      cell: ({ row }) => <span className="font-semibold tabular-nums">{new Intl.NumberFormat(locale, { style: "currency", currency: row.original.currency }).format(row.original.current_balance_minor / 100)}</span>,
+      header: () => <span className="block text-right">{t("currentBalance")}</span>,
+      cell: ({ row }) => <span className="block text-right font-semibold tabular-nums text-zinc-900">{new Intl.NumberFormat(locale, { style: "currency", currency: row.original.currency }).format(row.original.current_balance_minor / 100)}</span>,
     },
     {
       id: "actions",
@@ -305,12 +309,12 @@ export function BudgetWorkspace({ account, categories, recurringTransactions, ac
     getPaginationRowModel: getPaginationRowModel(),
   });
   const archivedAccountColumns = useMemo<ColumnDef<FinancialAccount>[]>(() => [
-    { accessorKey: "name", header: t("account"), cell: ({ row }) => <span className="font-medium">{row.original.name}</span> },
-    { accessorKey: "currency", header: t("currency") },
+    { accessorKey: "name", header: t("account"), cell: ({ row }) => <span className="font-medium text-zinc-700">{row.original.name}</span> },
+    { accessorKey: "currency", header: t("currency"), cell: ({ row }) => <Badge variant="muted" className="font-mono tabular-nums">{row.original.currency}</Badge> },
     {
       accessorKey: "opening_balance_minor",
-      header: t("openingBalance"),
-      cell: ({ row }) => new Intl.NumberFormat(locale, { style: "currency", currency: row.original.currency }).format(row.original.opening_balance_minor / 100),
+      header: () => <span className="block text-right">{t("openingBalance")}</span>,
+      cell: ({ row }) => <span className="block text-right tabular-nums text-zinc-500">{new Intl.NumberFormat(locale, { style: "currency", currency: row.original.currency }).format(row.original.opening_balance_minor / 100)}</span>,
     },
     {
       id: "actions",
@@ -414,17 +418,27 @@ export function BudgetWorkspace({ account, categories, recurringTransactions, ac
            {restoreError && <p className="finance-form-error" role="alert">{restoreError}</p>}
          </section>
            <div className="hint" hidden={view !== "budgets" && view !== "all"}><span>✦</span> {t("budgetTip")}</div>
-           <section className="budget-card account-overview" hidden={view !== "accounts" && view !== "all"}>
-              <div className="section-heading account-overview-heading">
-                <Button type="button" onClick={onAddAccount}><Plus />{t("addAccount")}</Button>
-             </div>
-             <DataTable table={accountsTable} emptyMessage={t("noAccounts")} />
-             {archivedAccounts.length > 0 && <div className="archived-items-panel">
-               <h3>{t("archivedAccounts")}</h3>
-               <DataTable table={archivedAccountsTable} emptyMessage={t("noAccounts")} />
-             </div>}
-             {restoreError && <p className="finance-form-error" role="alert">{restoreError}</p>}
-           </section>
+           <Card className="mt-5" hidden={view !== "accounts" && view !== "all"}>
+             <CardHeader className="flex-col items-start justify-between gap-3 border-b border-zinc-200 px-5 py-4 sm:flex-row sm:items-center sm:space-y-0">
+               <div className="space-y-1">
+                 <CardTitle className="text-base">{t("accounts")}</CardTitle>
+                 <CardDescription>{t("supportedCurrenciesDescription")}</CardDescription>
+               </div>
+               <Button type="button" className="w-full sm:w-auto" onClick={onAddAccount}><Plus />{t("addAccount")}</Button>
+             </CardHeader>
+             <CardContent className="grid gap-5 p-5">
+               <div className="overflow-hidden rounded-md border border-zinc-200">
+                 <DataTable table={accountsTable} tableClassName="min-w-[640px]" emptyMessage={t("noAccounts")} />
+               </div>
+               {archivedAccounts.length > 0 && <section className="grid gap-3 rounded-lg border border-zinc-200 bg-zinc-50/60 p-4">
+                 <h3 className="text-sm font-medium text-zinc-700">{t("archivedAccounts")}</h3>
+                 <div className="overflow-hidden rounded-md border border-zinc-200 bg-white">
+                   <DataTable table={archivedAccountsTable} tableClassName="min-w-[520px]" emptyMessage={t("noAccounts")} />
+                 </div>
+               </section>}
+               {restoreError && <p className="finance-form-error" role="alert">{restoreError}</p>}
+             </CardContent>
+           </Card>
            {view === "movements" && <div className="bo-tabs" role="tablist" aria-label={t("movements")}>
              <button type="button" role="tab" aria-selected={transactionSection === "transactions"} className={transactionSection === "transactions" ? "is-active" : ""} onClick={() => onNavigateTransactionSection("transactions")}>{t("movements")}</button>
              <button type="button" role="tab" aria-selected={transactionSection === "recurring"} className={transactionSection === "recurring" ? "is-active" : ""} onClick={() => onNavigateTransactionSection("recurring")}>{t("recurringTransactions")}</button>
