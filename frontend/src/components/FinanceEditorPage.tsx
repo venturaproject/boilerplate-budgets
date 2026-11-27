@@ -22,9 +22,9 @@ export type FinanceEditor =
 
 export type FinanceSaveInput =
   | { kind: "category"; item?: BudgetCategory; name: string; categoryKind: BudgetCategory["kind"]; color: string; parentId: string }
-  | { kind: "account"; item?: FinancialAccount; name: string; openingBalanceMinor: number }
-  | { kind: "transaction"; item?: FinancialTransaction; accountId: string; categoryId: string; transactionKind: FinancialTransaction["kind"]; amountMinor: number; date: string; note: string; transferAccountId: string }
-  | { kind: "recurring"; item?: RecurringTransaction; accountId: string; categoryId: string; transactionKind: FinancialTransaction["kind"]; amountMinor: number; date: string; note: string; transferAccountId: string; frequency: "daily" | "weekly" | "monthly" | "yearly" }
+  | { kind: "account"; item?: FinancialAccount; name: string; currencyCode: string; openingBalanceMinor: number }
+  | { kind: "transaction"; item?: FinancialTransaction; accountId: string; categoryId: string; transactionKind: FinancialTransaction["kind"]; amountMinor: number; exchangeRateScaled: number | null; date: string; note: string; transferAccountId: string }
+  | { kind: "recurring"; item?: RecurringTransaction; accountId: string; categoryId: string; transactionKind: FinancialTransaction["kind"]; amountMinor: number; exchangeRateScaled: number | null; date: string; note: string; transferAccountId: string; frequency: "daily" | "weekly" | "monthly" | "yearly" }
   | { kind: "allocation"; categoryId: string; amountMinor: number };
 
 export function FinanceEditorPage({ editor, accounts, categories, currency, onBack, onSave, onConfirm }: {
@@ -48,9 +48,12 @@ export function FinanceEditorPage({ editor, accounts, categories, currency, onBa
   const [parentId, setParentId] = useState("");
   const [color, setColor] = useState(editor.kind === "category" ? editor.item?.color ?? "#8b7cf6" : "#8b7cf6");
   const [opening, setOpening] = useState(formatMinorUnits(editor.kind === "account" ? editor.item?.opening_balance_minor ?? 0 : 0));
+  const [accountCurrency, setAccountCurrency] = useState(editor.kind === "account" ? editor.item?.currency ?? currency : currency);
   const [amount, setAmount] = useState(formatMinorUnits(transaction?.amount_minor ?? recurringItem?.amount_minor ?? (editor.kind === "allocation" ? editor.amountMinor : 0)));
   const [transactionKind, setTransactionKind] = useState<FinancialTransaction["kind"]>(transaction?.kind ?? recurringItem?.kind ?? "expense");
   const [accountId, setAccountId] = useState(transaction?.account_id ?? recurringItem?.account_id ?? accounts[0]?.id ?? "");
+  const initialRate = transaction?.budget_exchange_rate_scaled ?? recurringItem?.budget_exchange_rate_scaled;
+  const [exchangeRate, setExchangeRate] = useState(initialRate == null ? "" : String(initialRate / 100000000));
   const [categoryId, setCategoryId] = useState(transaction?.category_id ?? recurringItem?.category_id ?? "");
   const [transferId, setTransferId] = useState(transaction?.transfer_account_id ?? recurringItem?.transfer_account_id ?? accounts.find((account) => account.id !== accountId)?.id ?? "");
   const [date, setDate] = useState(transaction?.occurred_on ?? recurringItem?.next_due_on ?? today);
@@ -74,15 +77,21 @@ export function FinanceEditorPage({ editor, accounts, categories, currency, onBa
       else if (editor.kind === "account") {
         const openingBalanceMinor = parseMinorUnits(opening);
         if (openingBalanceMinor === null) throw new Error(t("invalidMoneyAmount"));
-        await onSave({ kind: "account", item: editor.item, name, openingBalanceMinor });
+        await onSave({ kind: "account", item: editor.item, name, currencyCode: accountCurrency.trim().toUpperCase(), openingBalanceMinor });
       } else if (editor.kind === "transaction") {
         const amountMinor = parseMinorUnits(amount);
         if (amountMinor === null || amountMinor <= 0) throw new Error(t("invalidMoneyAmount"));
-        await onSave({ kind: "transaction", item: editor.item, accountId, categoryId, transactionKind, amountMinor, date, note, transferAccountId: transferId });
+        const selectedAccountCurrency = accounts.find((item) => item.id === accountId)?.currency ?? currency;
+        const rate = selectedAccountCurrency === currency ? null : parseRateScaled(exchangeRate);
+        if (selectedAccountCurrency !== currency && rate === null) throw new Error(t("exchangeRateRequired"));
+        await onSave({ kind: "transaction", item: editor.item, accountId, categoryId, transactionKind, amountMinor, exchangeRateScaled: rate, date, note, transferAccountId: transferId });
       } else if (editor.kind === "recurring") {
         const amountMinor = parseMinorUnits(amount);
         if (amountMinor === null || amountMinor <= 0) throw new Error(t("invalidMoneyAmount"));
-        await onSave({ kind: "recurring", item: editor.item, accountId, categoryId, transactionKind, amountMinor, date, note, transferAccountId: transferId, frequency });
+        const selectedAccountCurrency = accounts.find((item) => item.id === accountId)?.currency ?? currency;
+        const rate = selectedAccountCurrency === currency ? null : parseRateScaled(exchangeRate);
+        if (transactionKind !== "transfer" && selectedAccountCurrency !== currency && rate === null) throw new Error(t("exchangeRateRequired"));
+        await onSave({ kind: "recurring", item: editor.item, accountId, categoryId, transactionKind, amountMinor, exchangeRateScaled: rate, date, note, transferAccountId: transferId, frequency });
       } else if (editor.kind === "allocation") {
         const amountMinor = parseMinorUnits(amount);
         if (amountMinor === null || amountMinor < 0) throw new Error(t("invalidMoneyAmount"));
@@ -175,7 +184,7 @@ export function FinanceEditorPage({ editor, accounts, categories, currency, onBa
         {editor.kind === "account" && <Card>
           <CardHeader>
             <CardTitle>{t("generalInformation")}</CardTitle>
-            <CardDescription>{t("accountBalances")}</CardDescription>
+            <CardDescription>{t("accountBalances")} · {t("supportedCurrenciesDescription")}</CardDescription>
           </CardHeader>
           <CardContent className="grid gap-5 sm:grid-cols-2">
             <div className="grid gap-2">
@@ -183,7 +192,16 @@ export function FinanceEditorPage({ editor, accounts, categories, currency, onBa
               <Input id="account-name" required maxLength={80} value={name} onChange={(event) => setName(event.target.value)} />
             </div>
             <div className="grid gap-2">
-              <Label htmlFor="account-opening-balance">{t("openingBalance")} ({currency})</Label>
+              <Label htmlFor="account-currency">{t("currency")}</Label>
+              <Select value={accountCurrency} onValueChange={setAccountCurrency} disabled={Boolean(editor.item)}>
+                <SelectTrigger id="account-currency"><SelectValue /></SelectTrigger>
+                <SelectContent>
+                  {["EUR", "USD", "GBP", "CHF"].map((code) => <SelectItem key={code} value={code}>{code}</SelectItem>)}
+                </SelectContent>
+              </Select>
+            </div>
+            <div className="grid gap-2">
+              <Label htmlFor="account-opening-balance">{t("openingBalance")} ({accountCurrency})</Label>
               <Input id="account-opening-balance" required type="number" step="0.01" value={opening} onChange={(event) => setOpening(event.target.value)} />
             </div>
           </CardContent>
@@ -218,9 +236,14 @@ export function FinanceEditorPage({ editor, accounts, categories, currency, onBa
                   </Select>
                 </div>
                 <div className="grid gap-2">
-                  <Label htmlFor="transaction-amount">{t("amount")} ({currency})</Label>
+                  <Label htmlFor="transaction-amount">{t("amount")} ({accounts.find((item) => item.id === accountId)?.currency ?? currency})</Label>
                   <Input id="transaction-amount" required min="0.01" type="number" step="0.01" value={amount} onChange={(event) => setAmount(event.target.value)} />
                 </div>
+                {transactionKind !== "transfer" && (accounts.find((item) => item.id === accountId)?.currency ?? currency) !== currency && <div className="grid gap-2">
+                  <Label htmlFor="transaction-exchange-rate">{t("budgetExchangeRate").replace("{currency}", currency)}</Label>
+                  <Input id="transaction-exchange-rate" required min="0.00000001" type="number" step="0.00000001" value={exchangeRate} onChange={(event) => setExchangeRate(event.target.value)} />
+                  <p className="text-xs text-zinc-500">{t("budgetExchangeRateHelp")}</p>
+                </div>}
                 <div className="grid gap-2">
                  <Label htmlFor="transaction-date">{recurring ? t("nextDue") : t("date")}</Label>
                  <FinanceDatePicker label={recurring ? t("nextDue") : t("date")} value={date} onChange={setDate} />
@@ -247,9 +270,9 @@ export function FinanceEditorPage({ editor, accounts, categories, currency, onBa
               </div>
               {transactionKind !== "transfer" ? <div className="grid gap-2">
                 <Label htmlFor="transaction-category">{t("category")}</Label>
-                <Select value={categoryId} onValueChange={setCategoryId} required>
+                <Select value={categoryId || (!recurring ? "unclassified" : "")} onValueChange={(value) => setCategoryId(value === "unclassified" ? "" : value)} required={recurring}>
                   <SelectTrigger id="transaction-category"><SelectValue placeholder={t("selectCategory")} /></SelectTrigger>
-                  <SelectContent>{categories.filter((item) => item.kind === transactionKind).map((item) => <SelectItem key={item.id} value={item.id}>{item.name}</SelectItem>)}</SelectContent>
+                  <SelectContent>{!recurring && <SelectItem value="unclassified">{t("unclassified")}</SelectItem>}{categories.filter((item) => item.kind === transactionKind).map((item) => <SelectItem key={item.id} value={item.id}>{item.name}</SelectItem>)}</SelectContent>
                 </Select>
               </div> : <div className="grid gap-2">
                 <Label htmlFor="transaction-transfer-to">{t("transferTo")}</Label>
@@ -282,4 +305,12 @@ export function FinanceEditorPage({ editor, accounts, categories, currency, onBa
       </div>
     </form>
   </main>;
+}
+
+function parseRateScaled(value: string): number | null {
+  const normalized = value.trim();
+  if (!/^\d+(\.\d{1,8})?$/.test(normalized)) return null;
+  const [whole, fraction = ""] = normalized.split(".");
+  const scaled = Number(whole) * 100000000 + Number(fraction.padEnd(8, "0"));
+  return Number.isSafeInteger(scaled) && scaled > 0 ? scaled : null;
 }

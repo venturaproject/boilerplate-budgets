@@ -12,13 +12,16 @@ feature parity.
 | --- | --- |
 | Login, sessions, and admin/user roles | Implemented |
 | Back office for creating, viewing, editing, searching, activating, and deactivating user accounts, with assignable administration roles and permissions | Implemented |
-| Budget view, categories, and period selector | Connected to persisted monthly overview; supports copying the previous month's category allocations into the selected month |
-| Exact amounts, currency, and transfer rules | Domain model with initial unit tests |
+| Per-user activity tab with successful sign-in/sign-out and administrative change history; excludes failed sign-ins, IP addresses, and browser identifiers | Implemented |
+| Manual PostgreSQL database dump with checksum and disposable-database restore verification (Compose workflow; no scheduler or retention policy) | Implemented |
+| Budget view, categories, and period selector | Connected to persisted monthly overview; supports copying allocations and carrying positive/negative expense/savings balances into the selected month |
+| Exact amounts, EUR/USD/GBP/CHF accounts, fixed per-transaction budget conversions, and transfer rules | Implemented; currencies use two decimal minor units; historical foreign-currency transactions without known rates are flagged for review |
 | Personal workspace, categories, and financial accounts | API/persistence; UI supports all category types, hierarchical category creation, and editing/archiving/restoring categories and accounts |
 | Monthly overview and transactions | Authenticated API and persistence; overview connected to the UI |
 | Create, edit, delete, and filter transactions by month | API/UI available |
 | Transaction export | `.xlsx` with applied filters and all result pages |
 | CSV import | Column mapping with common English/Spanish header detection, preview, row validation, and duplicate detection for income, expenses, and transfers |
+| Unclassified transaction inbox | Month-filtered income/expense queue; CSV/manual entries may omit a category; exact normalized-note matches suggest a category only when prior classified transactions agree; applying a suggestion requires review and save |
 | Recurring transactions | Separate list and edit routes; filters by state, frequency, and account; bulk Excel export; daily, weekly, monthly, or yearly schedules; pause/resume rules and confirmation before recording an occurrence or skipping it |
 | Savings goals | Workspace-scoped goals linked one-to-one with savings categories; progress sums categorized contributions in the workspace base currency |
 | Financial notification bell | Persistent, per-user notifications emitted transactionally for workspace entity creation/state changes and budget allocation updates; read/dismiss actions use the authenticated API |
@@ -98,14 +101,13 @@ Other capabilities outside the MVP remain planned.
   schedule atomically, and transactions are never created without confirmation.
 - Complete CSV import/export with column mapping and atomic processing for large
   imports.
-- Category balance carry-over (future-month plans can be prepared by copying the previous month's allocations).
+- Configurable carry-over policies (current behavior carries positive and negative category balances automatically).
 - Multi-month plans and debt tracking.
-- Unclassified transaction inbox and classification rules.
+- Configurable, persistent classification rules beyond the conservative exact-description suggestions in the unclassified inbox.
 
 ## Stage 3: collaboration and currencies
 
-- Multi-currency support with an exchange rate fixed per transaction and a
-  budget currency.
+- Workspace-selectable budget currency and currency-specific minor-unit/format configuration beyond the current EUR base and supported two-decimal account currencies (EUR, USD, GBP, CHF).
 - Share workspaces with configurable permissions per account/budget.
 - Configure currency codes, minor units, and formatting per workspace.
 - Audit access changes and shared operations.
@@ -116,7 +118,7 @@ Other capabilities outside the MVP remain planned.
   authorization.
 - Apple Wallet import only with a verifiable contract and without collecting
   credentials for other accounts.
-- Documented export and backup/restore APIs.
+- Backup/restore API and automated off-host retention.
 
 ## Domain principles
 
@@ -125,6 +127,12 @@ Other capabilities outside the MVP remain planned.
 - Preserve each account's and transaction's original amount and currency.
   Conversions must retain the rate, date, and converted amount as evidence.
   Never sum different currencies without explicit conversion.
+- Income and expenses in a non-budget currency require a manually supplied rate
+  (budget currency units per one account-currency unit). Converted minor units
+  are rounded half-up and stored with the original amount and fixed-point rate.
+  Historical foreign-currency transactions with no known rate remain excluded
+  from budget totals until reviewed. Transfers remain same-currency only and are
+  excluded from budget totals.
 - A transfer has a source and destination and does not change income or expense
   totals.
 - Planned budget is distinct from actual spending; available amounts derive from

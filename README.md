@@ -24,6 +24,8 @@ rules and the current implementation map. Short operational instructions for
 coding agents are in [`AGENTS.md`](AGENTS.md).
 For local stack commands, Vite/Nginx troubleshooting, and finance workflows, see
 [`docs/operations.md`](docs/operations.md).
+The operations guide also documents PostgreSQL backup and disposable restore
+verification scripts for the local Compose stack.
 
 ## Product scope
 
@@ -46,8 +48,17 @@ Authentication uses server-side sessions and distinguishes admin and user roles.
 Budgets, categories, accounts, transactions, reports, and import/export are
 connected to the persistent API; see the product scope for availability and
 planned features.
-Monthly budget plans can copy the previous month's category allocations; balance
-carry-over between months remains planned.
+Monthly budget plans can copy the previous month's category allocations and
+automatically carry positive or negative expense/savings category balances into
+future months.
+
+Financial accounts can use EUR, USD, GBP, or CHF. Income and expense transactions
+in a currency other than the workspace budget currency require a manually entered
+exchange rate; original amounts remain in the account currency while budgets and
+reports use the saved converted amount. Older foreign-currency transactions with
+no known rate are flagged for review rather than assigned an estimate.
+The workspace budget currency is currently fixed, and currency-specific minor
+unit configuration is not yet available.
 Budgets does not connect to banks or request banking credentials.
 
 ## Development

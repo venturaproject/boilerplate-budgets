@@ -25,6 +25,22 @@ export interface AccessRole {
   permissions: string[];
 }
 
+export interface UserActivityEvent {
+  id: string;
+  event_type: string;
+  actor_display_name: string | null;
+  actor_email: string | null;
+  details: Record<string, unknown>;
+  created_at: string;
+}
+
+export interface UserActivityPage {
+  items: UserActivityEvent[];
+  total: number;
+  page: number;
+  page_size: number;
+}
+
 export interface AccessPermission {
   name: string;
   description: string;
@@ -80,6 +96,7 @@ export interface FinancialAccount {
 
 export interface BudgetPlanLine {
   category: BudgetCategory;
+  carryover_minor: number;
   planned_minor: number;
   spent_minor: number;
 }
@@ -102,9 +119,13 @@ export interface FinancialTransaction {
   account_name: string;
   category_id: string | null;
   category_name: string | null;
+  suggested_category_id: string | null;
+  suggested_category_name: string | null;
   kind: "income" | "expense" | "transfer";
   amount_minor: number;
   currency: string;
+  budget_amount_minor: number | null;
+  budget_exchange_rate_scaled: number | null;
   occurred_on: string;
   note: string;
   transfer_account_id: string | null;
@@ -117,6 +138,7 @@ export interface RecurringTransaction {
   category_id: string | null;
   kind: FinancialTransaction["kind"];
   amount_minor: number;
+  budget_exchange_rate_scaled: number | null;
   note: string;
   transfer_account_id: string | null;
   frequency: "daily" | "weekly" | "monthly" | "yearly";
@@ -130,6 +152,7 @@ export interface MonthOverview {
   income_minor: number;
   expense_minor: number;
   planned_minor: number;
+  unconverted_transactions_count: number;
   categories: BudgetPlanLine[];
 }
 
@@ -138,6 +161,7 @@ export interface TransactionFilters {
   kind: "" | FinancialTransaction["kind"];
   account_id: string;
   category_id: string;
+  unclassified: boolean;
   date_from: string;
   date_to: string;
   page: number;

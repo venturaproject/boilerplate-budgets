@@ -112,7 +112,7 @@ export default function App() {
   const [adminError, setAdminError] = useState("");
   const [month, setMonth] = useState(() => monthFromSearch(location.search) ?? new Date());
   const [transactionFilters, setTransactionFilters] = useState<TransactionFilters>({
-    query: "", kind: "", account_id: "", category_id: "", date_from: "", date_to: "", page: 1, page_size: 25,
+    query: "", kind: "", account_id: "", category_id: "", unclassified: false, date_from: "", date_to: "", page: 1, page_size: 25,
     sort_by: "date", sort_order: "desc",
   });
   const [financeEditor, setFinanceEditor] = useState<FinanceEditor | null>(null);
@@ -131,7 +131,7 @@ export default function App() {
     enabled: Boolean(account && transactionEditorId),
     queryFn: async ({ signal }) => {
       const filters: TransactionFilters = {
-        query: "", kind: "", account_id: "", category_id: "", date_from: "", date_to: "",
+        query: "", kind: "", account_id: "", category_id: "", unclassified: false, date_from: "", date_to: "",
         page: 1, page_size: 100, sort_by: "", sort_order: "desc",
       };
       const first = await financeApi.transactions(currentMonthKey, filters, signal);
@@ -446,7 +446,7 @@ export default function App() {
       if (input.item) {
         await financeApi.updateAccount(input.item.id, { name: input.name.trim(), opening_balance_minor: input.openingBalanceMinor });
       } else {
-        await financeApi.createAccount({ name: input.name.trim(), currency: overview?.currency ?? "EUR", opening_balance_minor: input.openingBalanceMinor });
+        await financeApi.createAccount({ name: input.name.trim(), currency: input.currencyCode, opening_balance_minor: input.openingBalanceMinor });
       }
       await queryClient.invalidateQueries({ queryKey: ["finance-accounts"] });
       await queryClient.invalidateQueries({ queryKey: ["finance-transactions"] });
@@ -466,6 +466,7 @@ export default function App() {
         category_id: input.transactionKind === "transfer" ? null : input.categoryId || null,
         kind: input.transactionKind,
         amount_minor: input.amountMinor,
+        budget_exchange_rate_scaled: input.exchangeRateScaled,
         occurred_on: input.date,
         note: input.note,
         transfer_account_id: input.transactionKind === "transfer" ? input.transferAccountId : null,
@@ -481,6 +482,7 @@ export default function App() {
         category_id: input.transactionKind === "transfer" ? null : input.categoryId || null,
         kind: input.transactionKind,
         amount_minor: input.amountMinor,
+        budget_exchange_rate_scaled: input.exchangeRateScaled,
         occurred_on: input.date,
         note: input.note,
         transfer_account_id: input.transactionKind === "transfer" ? input.transferAccountId : null,
@@ -573,12 +575,12 @@ export default function App() {
     const pages = await Promise.all(months.map(async (monthKey) => {
       const month = `${monthKey}-01`;
       const first = await financeApi.transactions(month, {
-        query: "", kind: "", account_id: "", category_id: "", date_from: "", date_to: "", page: 1, page_size: 100, sort_by: "", sort_order: "desc",
+      query: "", kind: "", account_id: "", category_id: "", unclassified: false, date_from: "", date_to: "", page: 1, page_size: 100, sort_by: "", sort_order: "desc",
       });
       const results = [...first.items];
       for (let page = 2; page <= first.total_pages; page += 1) {
         const next = await financeApi.transactions(month, {
-          query: "", kind: "", account_id: "", category_id: "", date_from: "", date_to: "", page, page_size: 100, sort_by: "", sort_order: "desc",
+          query: "", kind: "", account_id: "", category_id: "", unclassified: false, date_from: "", date_to: "", page, page_size: 100, sort_by: "", sort_order: "desc",
         });
         results.push(...next.items);
       }
@@ -593,6 +595,7 @@ export default function App() {
       category_id: row.kind === "transfer" ? null : row.category?.id ?? null,
       kind: row.kind,
       amount_minor: row.amountMinor,
+      budget_exchange_rate_scaled: row.exchangeRateScaled,
       occurred_on: row.date,
       note: row.note,
       transfer_account_id: row.kind === "transfer" ? row.transferAccount?.id ?? null : null,
@@ -615,6 +618,7 @@ export default function App() {
     if (importingTransactions) return <TransactionImportPage
       accounts={financialAccounts}
       categories={financeCategories}
+      currency={overview?.currency ?? "EUR"}
       onBack={() => { setImportingTransactions(false); void reloadMonth(); }}
       onFindDuplicates={findImportDuplicates}
       onImport={importTransaction}
@@ -650,7 +654,8 @@ export default function App() {
          else requestAnimationFrame(() => document.getElementById("transaction-history")?.scrollIntoView({ behavior: "smooth" }));
        }}
        incomeMinor={overview?.income_minor ?? 0}
-       expenseMinor={overview?.expense_minor ?? 0}
+        expenseMinor={overview?.expense_minor ?? 0}
+        unconvertedTransactionsCount={overview?.unconverted_transactions_count ?? 0}
       currency={overview?.currency ?? "EUR"}
        month={month}
        onMoveMonth={(offset) => {

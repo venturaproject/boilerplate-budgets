@@ -1,4 +1,4 @@
-import type { AccessPermission, AccessRole, Account, ApiClient, CreatedApiClient, UserCreateInput } from "../types";
+import type { AccessPermission, AccessRole, Account, ApiClient, CreatedApiClient, UserActivityPage, UserCreateInput } from "../types";
 import { notifySessionExpired } from "./session-events";
 import { requestSignal } from "./request-signal";
 export type { Account } from "../types";
@@ -91,6 +91,7 @@ export const authApi = {
   deleteRole: (id: string) =>
     request<void>(`/admin/roles/${id}`, { method: "DELETE" }),
   userRoles: (id: string) => request<AccessRole[]>(`/admin/users/${id}/roles`),
+  userActivity: (id: string, page = 1) => request<UserActivityPage>(`/admin/users/${id}/activity?page=${page}&page_size=20`),
   setUserRoles: (id: string, role_ids: string[]) =>
     request<void>(`/admin/users/${id}/roles`, { method: "PUT", body: JSON.stringify({ role_ids }) }),
   apiClients: () => request<ApiClient[]>("/api-clients"),

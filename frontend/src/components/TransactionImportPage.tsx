@@ -13,7 +13,7 @@ type CsvField = "date" | "type" | "account" | "category" | "amount" | "destinati
 type CsvMapping = Record<CsvField, string>;
 
 const NO_COLUMN = "none";
-const requiredFields: CsvField[] = ["date", "type", "account", "category", "amount", "note"];
+const requiredFields: CsvField[] = ["date", "type", "account", "amount", "note"];
 const csvFields: CsvField[] = ["date", "type", "account", "category", "amount", "destination", "note"];
 const headerAliases: Record<CsvField, string[]> = {
   date: ["date", "fecha", "transaction date", "transaction_date", "occurred on"],
@@ -46,6 +46,7 @@ export interface ImportRow {
   category: BudgetCategory | null;
   transferAccount: FinancialAccount | null;
   amountMinor: number;
+  exchangeRateScaled: number | null;
   note: string;
   duplicate: boolean;
   selected: boolean;
@@ -83,9 +84,10 @@ function signature(row: Pick<ImportRow, "date" | "kind" | "account" | "category"
   return [row.date, row.kind, row.account.id, row.category?.id ?? "", row.transferAccount?.id ?? "", row.amountMinor, row.note.trim().toLowerCase()].join("|");
 }
 
-export function TransactionImportPage({ accounts, categories, onBack, onFindDuplicates, onImport }: {
+export function TransactionImportPage({ accounts, categories, currency, onBack, onFindDuplicates, onImport }: {
   accounts: FinancialAccount[];
   categories: BudgetCategory[];
+  currency: string;
   onBack: () => void;
   onFindDuplicates: (rows: ImportRow[]) => Promise<FinancialTransaction[]>;
   onImport: (row: ImportRow) => Promise<void>;
@@ -143,7 +145,9 @@ export function TransactionImportPage({ accounts, categories, onBack, onFindDupl
         const amountText = get("amount");
         const amountMinor = parseMinorUnits(amountText);
         const account = accounts.find((item) => item.name.toLowerCase() === accountName.toLowerCase());
-        const category = categories.find((item) => item.name.toLowerCase() === categoryName.toLowerCase());
+        const category = categoryName
+          ? categories.find((item) => item.name.toLowerCase() === categoryName.toLowerCase()) ?? null
+          : null;
         const transferAccount = accounts.find((item) => item.name.toLowerCase() === transferAccountName.toLowerCase());
         const rowKind = kind === "income" || kind === "expense" || kind === "transfer" ? kind : null;
         let invalid = "";
@@ -152,9 +156,9 @@ export function TransactionImportPage({ accounts, categories, onBack, onFindDupl
         else if (!rowKind) invalid = t("csvInvalidType");
         else if (!account) invalid = t("csvAccountNotFound");
         else if (rowKind === "transfer" && (!transferAccount || transferAccount.id === account?.id)) invalid = t("csvTransferAccountInvalid");
-        else if (rowKind !== "transfer" && (!category || category.kind !== rowKind)) invalid = t("csvCategoryNotFound");
+        else if (rowKind !== "transfer" && categoryName && (!category || category.kind !== rowKind)) invalid = t("csvCategoryNotFound");
         else if (amountMinor === null || amountMinor <= 0) invalid = t("csvInvalidAmount");
-        return { line: index + 2, date, kind: rowKind ?? "expense", account: account!, category: rowKind === "transfer" ? null : category!, transferAccount: rowKind === "transfer" ? transferAccount ?? null : null, amountMinor: amountMinor ?? 0, note: get("note"), duplicate: false, selected: true, ...(invalid ? { error: invalid, selected: false } : {}) };
+        return { line: index + 2, date, kind: rowKind ?? "expense", account: account!, category: rowKind === "transfer" ? null : category, transferAccount: rowKind === "transfer" ? transferAccount ?? null : null, amountMinor: amountMinor ?? 0, exchangeRateScaled: null, note: get("note"), duplicate: false, selected: true, ...(invalid ? { error: invalid, selected: false } : {}) };
       });
       const valid = parsed.filter((row) => !row.error);
       const existing = await onFindDuplicates(valid);
@@ -188,7 +192,7 @@ export function TransactionImportPage({ accounts, categories, onBack, onFindDupl
   }
 
   async function importSelected() {
-    const selected = rows.filter((row) => row.selected && !row.error);
+    const selected = rows.filter((row) => row.selected && !row.error && (!needsRate(row) || (row.exchangeRateScaled ?? 0) > 0));
     setBusy(true); setError(""); setMessage("");
     let imported = 0;
     let failed = 0;
@@ -207,7 +211,8 @@ export function TransactionImportPage({ accounts, categories, onBack, onFindDupl
     if (failed > 0) toast.error(t("csvImportFailures").replace("{count}", String(failed)));
   }
 
-  const selectedCount = rows.filter((row) => row.selected && !row.error).length;
+  const needsRate = (row: ImportRow) => row.kind !== "transfer" && row.account.currency !== currency;
+  const selectedCount = rows.filter((row) => row.selected && !row.error && (!needsRate(row) || (row.exchangeRateScaled ?? 0) > 0)).length;
   return <main className="mx-auto grid w-full max-w-5xl flex-1 content-start gap-5 pb-10">
     <header className="flex items-center gap-3 border-b border-zinc-200 pb-4">
       <Button type="button" variant="outline" size="icon" onClick={onBack} aria-label={t("back")}><ArrowLeft /></Button>
@@ -241,12 +246,19 @@ export function TransactionImportPage({ accounts, categories, onBack, onFindDupl
           <div className="sticky top-0 flex items-center justify-between border-b border-zinc-200 bg-zinc-50 px-3 py-2 text-sm">
             <b>{t("csvPreview")}: {rows.length}</b><span className="text-zinc-500">{t("csvSelected")}: {selectedCount}</span>
           </div>
-          {rows.map((row) => <label className="grid grid-cols-[auto_minmax(0,1fr)_auto] items-center gap-x-3 gap-y-1 border-b border-zinc-100 px-3 py-2.5 text-sm last:border-0" key={row.line}>
-            <input type="checkbox" className="size-4 accent-zinc-900" disabled={Boolean(row.error) || row.duplicate} checked={row.selected} onChange={(event) => setRows((current) => current.map((item) => item.line === row.line ? { ...item, selected: event.target.checked } : item))} />
-            <span className="truncate">{row.date} · {row.account?.name ?? "—"} · {row.kind === "transfer" ? row.transferAccount?.name ?? "—" : row.category?.name ?? "—"}</span>
+          {rows.map((row) => <div className="grid grid-cols-[auto_minmax(0,1fr)_auto] items-center gap-x-3 gap-y-1 border-b border-zinc-100 px-3 py-2.5 text-sm last:border-0" key={row.line}>
+            <input type="checkbox" className="size-4 accent-zinc-900" disabled={Boolean(row.error) || row.duplicate || (needsRate(row) && !row.exchangeRateScaled)} checked={row.selected} aria-label={`${t("csvSelectRow")} ${row.line}`} onChange={(event) => setRows((current) => current.map((item) => item.line === row.line ? { ...item, selected: event.target.checked } : item))} />
+            <span className="truncate">{row.date} · {row.account?.name ?? "—"} · {row.kind === "transfer" ? row.transferAccount?.name ?? "—" : row.category?.name ?? t("unclassified")}</span>
             <b className="text-right tabular-nums">{row.amountMinor ? (row.amountMinor / 100).toFixed(2) : "—"}</b>
             <small className={`col-start-2 col-end-4 ${row.error || row.duplicate ? "text-amber-700" : "text-zinc-500"}`}>{row.error || (row.duplicate ? t("csvDuplicate") : row.kind)}</small>
-          </label>)}
+            {needsRate(row) && !row.error && <div className="col-start-2 col-end-4 grid max-w-sm gap-1">
+              <Label htmlFor={`csv-rate-${row.line}`}>{t("budgetExchangeRate").replace("{currency}", currency)}</Label>
+              <input id={`csv-rate-${row.line}`} type="number" min="0.00000001" step="0.00000001" value={row.exchangeRateScaled == null ? "" : formatRate(row.exchangeRateScaled)} onChange={(event) => {
+                const rate = parseRate(event.target.value);
+                setRows((current) => current.map((item) => item.line === row.line ? { ...item, exchangeRateScaled: rate } : item));
+              }} className="h-9 rounded-md border border-zinc-200 bg-white px-3 text-sm" />
+            </div>}
+          </div>)}
         </div>}
         {error && <div role="alert" className="rounded-md border border-red-200 bg-red-50 px-4 py-3 text-sm text-red-700">{error}</div>}
         {message && <p role="status" className="text-sm font-medium text-emerald-700">{message}</p>}
@@ -257,4 +269,18 @@ export function TransactionImportPage({ accounts, categories, onBack, onFindDupl
       </CardContent>
     </Card>
   </main>;
+}
+
+function parseRate(value: string): number | null {
+  const normalized = value.trim();
+  if (!/^\d+(\.\d{1,8})?$/.test(normalized)) return null;
+  const [whole, fraction = ""] = normalized.split(".");
+  const scaled = Number(whole) * 100000000 + Number(fraction.padEnd(8, "0"));
+  return Number.isSafeInteger(scaled) && scaled > 0 ? scaled : null;
+}
+
+function formatRate(scaled: number): string {
+  const whole = Math.floor(scaled / 100000000);
+  const fraction = String(scaled % 100000000).padStart(8, "0").replace(/0+$/, "");
+  return fraction ? `${whole}.${fraction}` : String(whole);
 }

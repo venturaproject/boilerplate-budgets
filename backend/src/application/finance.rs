@@ -4,7 +4,7 @@ use chrono::{Datelike, NaiveDate};
 use thiserror::Error;
 use uuid::Uuid;
 
-use crate::domain::budget::TransactionKind;
+use crate::domain::budget::{BudgetConversion, TransactionKind};
 use crate::domain::finance::{
     BudgetCategory, CategoryKind, FinanceRepository, FinanceRuleError, FinancialAccount,
     FinancialReport, FinancialReportFilters, FinancialTransaction, MonthOverview,
@@ -168,10 +168,7 @@ impl FinanceService {
     ) -> Result<FinancialAccount, FinanceError> {
         let name = validate_name(name).map_err(invalid_rule)?;
         let currency = currency(currency_code).map_err(invalid_rule)?;
-        let workspace = self.workspace(user_id).await?;
-        if currency != workspace.base_currency {
-            return Err(FinanceError::InvalidInput);
-        }
+        self.workspace(user_id).await?;
         self.repository
             .create_account(user_id, &name, &currency, opening_balance_minor)
             .await
@@ -276,10 +273,10 @@ impl FinanceService {
     pub async fn create_transaction(
         &self,
         user_id: Uuid,
-        draft: TransactionDraft,
+        mut draft: TransactionDraft,
     ) -> Result<FinancialTransaction, FinanceError> {
         validate_transaction_draft(&draft)?;
-        self.workspace(user_id).await?;
+        self.prepare_budget_conversion(user_id, &mut draft).await?;
         self.repository
             .create_transaction(user_id, &draft)
             .await
@@ -291,10 +288,10 @@ impl FinanceService {
         &self,
         user_id: Uuid,
         transaction_id: Uuid,
-        draft: TransactionDraft,
+        mut draft: TransactionDraft,
     ) -> Result<FinancialTransaction, FinanceError> {
         validate_transaction_draft(&draft)?;
-        self.workspace(user_id).await?;
+        self.prepare_budget_conversion(user_id, &mut draft).await?;
         self.repository
             .update_transaction(user_id, transaction_id, &draft)
             .await
@@ -391,11 +388,11 @@ impl FinanceService {
     pub async fn create_recurring_transaction(
         &self,
         user_id: Uuid,
-        draft: TransactionDraft,
+        mut draft: TransactionDraft,
         frequency: RecurrenceFrequency,
     ) -> Result<RecurringTransaction, FinanceError> {
-        validate_transaction_draft(&draft)?;
-        self.workspace(user_id).await?;
+        validate_recurring_draft(&draft)?;
+        self.prepare_budget_conversion(user_id, &mut draft).await?;
         self.repository
             .create_recurring_transaction(user_id, &draft, frequency)
             .await
@@ -429,14 +426,44 @@ impl FinanceService {
         draft: &TransactionDraft,
         frequency: &str,
     ) -> Result<RecurringTransaction, FinanceError> {
-        validate_transaction_draft(draft)?;
+        validate_recurring_draft(draft)?;
         let frequency = RecurrenceFrequency::parse(frequency).ok_or(FinanceError::InvalidInput)?;
-        self.workspace(user_id).await?;
+        let mut prepared_draft = draft.clone();
+        self.prepare_budget_conversion(user_id, &mut prepared_draft)
+            .await?;
         self.repository
-            .update_recurring_transaction(user_id, recurring_id, draft, frequency)
+            .update_recurring_transaction(user_id, recurring_id, &prepared_draft, frequency)
             .await
             .map_err(internal)?
             .ok_or(FinanceError::NotFound)
+    }
+
+    async fn prepare_budget_conversion(
+        &self,
+        user_id: Uuid,
+        draft: &mut TransactionDraft,
+    ) -> Result<(), FinanceError> {
+        let workspace = self.workspace(user_id).await?;
+        let accounts = self
+            .repository
+            .list_accounts(user_id)
+            .await
+            .map_err(internal)?;
+        let account = accounts
+            .iter()
+            .find(|account| account.id == draft.account_id)
+            .ok_or(FinanceError::InvalidInput)?;
+        let conversion = BudgetConversion::calculate(
+            draft.amount_minor,
+            draft.kind,
+            &account.currency,
+            &workspace.base_currency,
+            draft.budget_exchange_rate_scaled,
+        )
+        .map_err(|_| FinanceError::InvalidInput)?;
+        draft.budget_amount_minor = conversion.budget_amount_minor;
+        draft.budget_exchange_rate_scaled = conversion.exchange_rate_scaled;
+        Ok(())
     }
 
     pub async fn process_recurring_transaction(
@@ -535,9 +562,7 @@ fn validate_transaction_draft(draft: &TransactionDraft) -> Result<(), FinanceErr
         return Err(FinanceError::InvalidInput);
     }
     let kind_is_valid = match draft.kind {
-        TransactionKind::Income | TransactionKind::Expense => {
-            draft.category_id.is_some() && draft.transfer_account_id.is_none()
-        }
+        TransactionKind::Income | TransactionKind::Expense => draft.transfer_account_id.is_none(),
         TransactionKind::Transfer => {
             draft.category_id.is_none()
                 && draft
@@ -546,6 +571,14 @@ fn validate_transaction_draft(draft: &TransactionDraft) -> Result<(), FinanceErr
         }
     };
     if !kind_is_valid {
+        return Err(FinanceError::InvalidInput);
+    }
+    Ok(())
+}
+
+fn validate_recurring_draft(draft: &TransactionDraft) -> Result<(), FinanceError> {
+    validate_transaction_draft(draft)?;
+    if draft.kind != TransactionKind::Transfer && draft.category_id.is_none() {
         return Err(FinanceError::InvalidInput);
     }
     Ok(())
@@ -1105,6 +1138,7 @@ mod tests {
                     kind: Some(TransactionKind::Expense),
                     account_id: None,
                     category_id: None,
+                    unclassified_only: false,
                     date_from: Some(NaiveDate::from_ymd_opt(2026, 11, 1).unwrap()),
                     date_to: Some(NaiveDate::from_ymd_opt(2026, 11, 30).unwrap()),
                     page: 2,
@@ -1124,6 +1158,7 @@ mod tests {
             kind: None,
             account_id: None,
             category_id: None,
+            unclassified_only: false,
             date_from: Some(NaiveDate::from_ymd_opt(2026, 11, 20).unwrap()),
             date_to: Some(NaiveDate::from_ymd_opt(2026, 11, 10).unwrap()),
             page: 1,

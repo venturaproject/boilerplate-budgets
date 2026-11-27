@@ -58,6 +58,7 @@ pub struct FinancialAccount {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct BudgetPlanLine {
     pub category: BudgetCategory,
+    pub carryover_minor: i64,
     pub planned_minor: i64,
     pub spent_minor: i64,
 }
@@ -82,9 +83,13 @@ pub struct FinancialTransaction {
     pub account_name: String,
     pub category_id: Option<Uuid>,
     pub category_name: Option<String>,
+    pub suggested_category_id: Option<Uuid>,
+    pub suggested_category_name: Option<String>,
     pub kind: TransactionKind,
     pub amount_minor: i64,
     pub currency: Currency,
+    pub budget_amount_minor: Option<i64>,
+    pub budget_exchange_rate_scaled: Option<i64>,
     pub occurred_on: NaiveDate,
     pub note: String,
     pub transfer_account_id: Option<Uuid>,
@@ -97,6 +102,8 @@ pub struct TransactionDraft {
     pub category_id: Option<Uuid>,
     pub kind: TransactionKind,
     pub amount_minor: i64,
+    pub budget_amount_minor: Option<i64>,
+    pub budget_exchange_rate_scaled: Option<i64>,
     pub occurred_on: NaiveDate,
     pub note: String,
     pub transfer_account_id: Option<Uuid>,
@@ -147,6 +154,7 @@ pub struct MonthOverview {
     pub income_minor: i64,
     pub expense_minor: i64,
     pub planned_minor: i64,
+    pub unconverted_transactions_count: i64,
     pub categories: Vec<BudgetPlanLine>,
 }
 
@@ -157,6 +165,7 @@ pub struct TransactionFilters {
     pub kind: Option<TransactionKind>,
     pub account_id: Option<Uuid>,
     pub category_id: Option<Uuid>,
+    pub unclassified_only: bool,
     pub date_from: Option<NaiveDate>,
     pub date_to: Option<NaiveDate>,
     pub page: u32,
@@ -424,8 +433,13 @@ mod tests {
     }
 
     #[test]
-    fn currencies_are_normalized_to_uppercase_iso_shape() {
+    fn currencies_are_normalized_and_limited_to_supported_two_decimal_codes() {
         assert_eq!(currency("eur").unwrap().code(), "EUR");
+        assert_eq!(currency("usd").unwrap().code(), "USD");
+        assert_eq!(currency("gbp").unwrap().code(), "GBP");
+        assert_eq!(currency("chf").unwrap().code(), "CHF");
         assert!(currency("EURO").is_err());
+        assert!(currency("JPY").is_err());
+        assert!(currency("KWD").is_err());
     }
 }

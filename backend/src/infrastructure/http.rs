@@ -14,7 +14,7 @@ use axum::{
     Json, Router,
     body::Body,
     extract::{Form, Multipart},
-    extract::{Path, State},
+    extract::{Path, Query, State},
     http::{HeaderMap, HeaderValue, StatusCode, header},
     response::{IntoResponse, Response},
     routing::{get, post},
@@ -254,6 +254,24 @@ struct AccountResponse {
     permissions: Vec<String>,
 }
 
+#[derive(Serialize)]
+struct UserActivityEventResponse {
+    id: Uuid,
+    event_type: String,
+    actor_display_name: Option<String>,
+    actor_email: Option<String>,
+    details: serde_json::Value,
+    created_at: chrono::DateTime<chrono::Utc>,
+}
+
+#[derive(Serialize)]
+struct UserActivityPageResponse {
+    items: Vec<UserActivityEventResponse>,
+    total: i64,
+    page: u32,
+    page_size: u32,
+}
+
 impl From<Account> for AccountResponse {
     fn from(account: Account) -> Self {
         Self {
@@ -412,6 +430,7 @@ struct TransactionListQuery {
     kind: Option<String>,
     account_id: Option<Uuid>,
     category_id: Option<Uuid>,
+    unclassified: Option<bool>,
     date_from: Option<NaiveDate>,
     date_to: Option<NaiveDate>,
     page: Option<u32>,
@@ -438,6 +457,8 @@ struct CreateTransaction {
     category_id: Option<Uuid>,
     kind: String,
     amount_minor: i64,
+    #[serde(default)]
+    budget_exchange_rate_scaled: Option<i64>,
     occurred_on: NaiveDate,
     note: String,
     transfer_account_id: Option<Uuid>,
@@ -449,6 +470,8 @@ struct CreateRecurringTransaction {
     category_id: Option<Uuid>,
     kind: String,
     amount_minor: i64,
+    #[serde(default)]
+    budget_exchange_rate_scaled: Option<i64>,
     occurred_on: NaiveDate,
     note: String,
     transfer_account_id: Option<Uuid>,
@@ -467,6 +490,7 @@ struct RecurringTransactionResponse {
     category_id: Option<Uuid>,
     kind: &'static str,
     amount_minor: i64,
+    budget_exchange_rate_scaled: Option<i64>,
     note: String,
     transfer_account_id: Option<Uuid>,
     frequency: &'static str,
@@ -486,6 +510,7 @@ impl From<RecurringTransaction> for RecurringTransactionResponse {
                 TransactionKind::Transfer => "transfer",
             },
             amount_minor: item.draft.amount_minor,
+            budget_exchange_rate_scaled: item.draft.budget_exchange_rate_scaled,
             note: item.draft.note,
             transfer_account_id: item.draft.transfer_account_id,
             frequency: item.frequency.as_str(),
@@ -498,6 +523,7 @@ impl From<RecurringTransaction> for RecurringTransactionResponse {
 #[derive(Serialize)]
 struct BudgetPlanLineResponse {
     category: CategoryResponse,
+    carryover_minor: i64,
     planned_minor: i64,
     spent_minor: i64,
 }
@@ -538,9 +564,13 @@ struct TransactionResponse {
     account_name: String,
     category_id: Option<Uuid>,
     category_name: Option<String>,
+    suggested_category_id: Option<Uuid>,
+    suggested_category_name: Option<String>,
     kind: &'static str,
     amount_minor: i64,
     currency: String,
+    budget_amount_minor: Option<i64>,
+    budget_exchange_rate_scaled: Option<i64>,
     occurred_on: NaiveDate,
     note: String,
     transfer_account_id: Option<Uuid>,
@@ -555,6 +585,8 @@ impl From<FinancialTransaction> for TransactionResponse {
             account_name: item.account_name,
             category_id: item.category_id,
             category_name: item.category_name,
+            suggested_category_id: item.suggested_category_id,
+            suggested_category_name: item.suggested_category_name,
             kind: match item.kind {
                 TransactionKind::Income => "income",
                 TransactionKind::Expense => "expense",
@@ -562,6 +594,8 @@ impl From<FinancialTransaction> for TransactionResponse {
             },
             amount_minor: item.amount_minor,
             currency: item.currency.code().to_owned(),
+            budget_amount_minor: item.budget_amount_minor,
+            budget_exchange_rate_scaled: item.budget_exchange_rate_scaled,
             occurred_on: item.occurred_on,
             note: item.note,
             transfer_account_id: item.transfer_account_id,
@@ -577,6 +611,7 @@ struct MonthOverviewResponse {
     income_minor: i64,
     expense_minor: i64,
     planned_minor: i64,
+    unconverted_transactions_count: i64,
     categories: Vec<BudgetPlanLineResponse>,
 }
 
@@ -697,11 +732,13 @@ impl From<MonthOverview> for MonthOverviewResponse {
             income_minor: item.income_minor,
             expense_minor: item.expense_minor,
             planned_minor: item.planned_minor,
+            unconverted_transactions_count: item.unconverted_transactions_count,
             categories: item
                 .categories
                 .into_iter()
                 .map(|line| BudgetPlanLineResponse {
                     category: CategoryResponse::from(line.category),
+                    carryover_minor: line.carryover_minor,
                     planned_minor: line.planned_minor,
                     spent_minor: line.spent_minor,
                 })
@@ -971,6 +1008,7 @@ pub fn router(
             "/api/v1/admin/users/{id}/roles",
             get(get_user_roles).put(set_user_roles),
         )
+        .route("/api/v1/admin/users/{id}/activity", get(get_user_activity))
         .route("/api/v1/admin/users/{id}/avatar", get(get_user_avatar))
         .route(
             "/api/v1/admin/users/{id}",

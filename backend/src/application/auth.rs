@@ -8,7 +8,7 @@ use uuid::Uuid;
 
 use crate::domain::auth::{
     AccessPermission, AccessRole, Account, AuthRepository, CreateAccountError, Role,
-    UpdateAccountError,
+    UpdateAccountError, UserActivityPage,
 };
 
 pub const SESSION_TTL_SECONDS: i64 = 7 * 24 * 60 * 60;
@@ -143,7 +143,13 @@ impl AuthService {
         }
         let password_hash = self.passwords.hash(password).map_err(internal)?;
         self.repository
-            .create_account(&email, display_name, &password_hash, Role::User)
+            .create_account(
+                &email,
+                display_name,
+                &password_hash,
+                Role::User,
+                Some(actor.id),
+            )
             .await
             .map_err(|error| match error {
                 CreateAccountError::EmailConflict => AuthError::Conflict,
@@ -195,17 +201,11 @@ impl AuthService {
         }
         if !self
             .repository
-            .set_active(id, active)
+            .set_active(id, active, actor.id)
             .await
             .map_err(internal)?
         {
             return Err(AuthError::NotFound);
-        }
-        if !active {
-            self.repository
-                .delete_user_sessions(id)
-                .await
-                .map_err(internal)?;
         }
         Ok(())
     }
@@ -224,7 +224,7 @@ impl AuthService {
             return Err(AuthError::InvalidInput);
         }
         self.repository
-            .update_account(id, &email, display_name)
+            .update_account(id, &email, display_name, actor.id)
             .await
             .map_err(|error| match error {
                 UpdateAccountError::EmailConflict => AuthError::Conflict,
@@ -371,7 +371,7 @@ impl AuthService {
         }
         self.validate_permissions(permissions).await?;
         self.repository
-            .update_access_role(id, description, permissions)
+            .update_access_role(id, description, permissions, actor.id)
             .await
             .map_err(internal)?
             .ok_or(AuthError::NotFound)
@@ -426,6 +426,24 @@ impl AuthService {
             .map_err(internal)
     }
 
+    pub async fn list_user_activity(
+        &self,
+        actor: &Account,
+        user_id: Uuid,
+        page: u32,
+        page_size: u32,
+    ) -> Result<UserActivityPage, AuthError> {
+        self.require_permission(actor, "users:read").await?;
+        if page == 0 || !(10..=100).contains(&page_size) {
+            return Err(AuthError::InvalidInput);
+        }
+        self.repository
+            .list_user_activity(user_id, page, page_size)
+            .await
+            .map_err(internal)?
+            .ok_or(AuthError::NotFound)
+    }
+
     pub async fn set_user_roles(
         &self,
         actor: &Account,
@@ -460,7 +478,7 @@ impl AuthService {
         }
         if !self
             .repository
-            .set_user_roles(user_id, role_ids)
+            .set_user_roles(user_id, role_ids, actor.id)
             .await
             .map_err(internal)?
         {
@@ -512,7 +530,7 @@ impl AuthService {
         let password_hash = self.passwords.hash(password)?;
         let display_name = email.split('@').next().unwrap_or("Admin");
         self.repository
-            .create_account(&email, display_name, &password_hash, Role::Admin)
+            .create_account(&email, display_name, &password_hash, Role::Admin, None)
             .await
             .map_err(|_| anyhow::anyhow!("Could not create initial administrator"))?;
         Ok(())
@@ -559,7 +577,7 @@ mod tests {
 
     use crate::domain::auth::{
         AccessPermission, AccessRole, Account, AuthRepository, CreateAccountError,
-        CredentialAccount, Role, UpdateAccountError,
+        CredentialAccount, Role, UpdateAccountError, UserActivityPage,
     };
 
     use super::{AuthError, AuthService, PasswordService, SessionTokenGenerator, normalize_email};
@@ -612,6 +630,26 @@ mod tests {
             Ok(())
         }
 
+        async fn list_user_activity(
+            &self,
+            user_id: Uuid,
+            page: u32,
+            page_size: u32,
+        ) -> anyhow::Result<Option<UserActivityPage>> {
+            let user_exists = self
+                .users
+                .lock()
+                .unwrap()
+                .iter()
+                .any(|record| record.account.id == user_id);
+            Ok(user_exists.then_some(UserActivityPage {
+                items: Vec::new(),
+                total: 0,
+                page,
+                page_size,
+            }))
+        }
+
         async fn list_accounts(&self) -> anyhow::Result<Vec<Account>> {
             Ok(self
                 .users
@@ -628,11 +666,17 @@ mod tests {
             _display_name: &str,
             _password_hash: &str,
             _role: Role,
+            _actor_id: Option<Uuid>,
         ) -> Result<Account, CreateAccountError> {
             unreachable!("The login use case does not create accounts")
         }
 
-        async fn set_active(&self, _id: Uuid, _active: bool) -> anyhow::Result<bool> {
+        async fn set_active(
+            &self,
+            _id: Uuid,
+            _active: bool,
+            _actor_id: Uuid,
+        ) -> anyhow::Result<bool> {
             Ok(false)
         }
 
@@ -641,6 +685,7 @@ mod tests {
             id: Uuid,
             email: &str,
             display_name: &str,
+            _actor_id: Uuid,
         ) -> Result<Option<Account>, UpdateAccountError> {
             let mut users = self.users.lock().unwrap();
             if users
@@ -655,10 +700,6 @@ mod tests {
             user.account.email = email.to_owned();
             user.account.display_name = display_name.to_owned();
             Ok(Some(user.account.clone()))
-        }
-
-        async fn delete_user_sessions(&self, _id: Uuid) -> anyhow::Result<()> {
-            Ok(())
         }
 
         async fn change_password_hash(
@@ -723,6 +764,7 @@ mod tests {
             _id: Uuid,
             _description: &str,
             _permissions: &[String],
+            _actor_id: Uuid,
         ) -> anyhow::Result<Option<AccessRole>> {
             Ok(None)
         }
@@ -735,7 +777,12 @@ mod tests {
             Ok(Vec::new())
         }
 
-        async fn set_user_roles(&self, _user_id: Uuid, _role_ids: &[Uuid]) -> anyhow::Result<bool> {
+        async fn set_user_roles(
+            &self,
+            _user_id: Uuid,
+            _role_ids: &[Uuid],
+            _actor_id: Uuid,
+        ) -> anyhow::Result<bool> {
             Ok(false)
         }
     }

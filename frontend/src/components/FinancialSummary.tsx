@@ -132,9 +132,10 @@ export function FinancialSummary({
   );
   const balance = incomeMinor - expenseMinor;
   const budgetAlerts = categories
-    .map(({ category, planned_minor, spent_minor }) => {
-      const progress = planned_minor > 0 ? spent_minor / planned_minor : 0;
-      return { name: category.name, color: category.color, planned_minor, spent_minor, progress };
+    .map(({ category, carryover_minor, planned_minor, spent_minor }) => {
+      const effectivePlan = carryover_minor + planned_minor;
+      const progress = effectivePlan > 0 ? spent_minor / effectivePlan : 0;
+      return { name: category.name, color: category.color, planned_minor: effectivePlan, spent_minor, progress };
     })
     .filter((item) => item.planned_minor > 0 && item.progress >= 0.8)
     .sort((a, b) => b.progress - a.progress);

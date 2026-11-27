@@ -30,6 +30,57 @@ an `X-Request-ID`; the same ID appears in the Rust HTTP trace span together with
 the method, path, status, and request latency. Use it to correlate a slow browser
 request with API logs without logging query parameters or financial search text.
 
+## PostgreSQL backup and restore verification
+
+The Compose workflow backs up the application database (schema and data) to a
+custom-format PostgreSQL dump. It does not back up Docker volumes, application
+images, `.env` secrets, or PostgreSQL cluster roles; store those separately as
+part of the deployment's disaster-recovery plan. Keep dumps off the application
+host as well, and encrypt them when transferring or storing them outside a
+trusted local environment.
+
+With the Compose database running, create a timestamped dump and SHA-256 file:
+
+```sh
+scripts/backup-postgres.sh
+```
+
+By default files are written under the ignored `backups/` directory with
+restrictive file permissions. An optional argument chooses another directory:
+
+```sh
+scripts/backup-postgres.sh /secure/path/budgets-backups
+```
+
+This is a manual workflow; Compose does not schedule backups or enforce retention.
+Configure a host scheduler and off-host copy/retention policy for deployments
+that need unattended recovery points.
+
+Verify a dump by checking its checksum and archive structure, then actually
+restoring it into a uniquely named, disposable database in the Compose
+PostgreSQL container. The active application database is never overwritten:
+
+```sh
+scripts/verify-postgres-backup.sh backups/budgets_YYYYMMDDTHHMMSSZ.dump
+```
+
+The verification script removes only the temporary database it created. For an
+actual recovery, restore into a *new* database name (the script refuses to use
+the active application database or overwrite an existing database):
+
+```sh
+scripts/restore-postgres-backup.sh backups/budgets_YYYYMMDDTHHMMSSZ.dump budgets_recovered
+```
+
+This restores the dump and checks for application tables and migration records.
+It keeps the new database for review and does not change the app's `DATABASE_URL`.
+Before cutover, stop application writes, preserve the current database, validate
+the recovered data, then follow the deployment-specific database-switch
+procedure. Dumps intentionally omit PostgreSQL ownership and ACLs; the restore
+assigns objects to the configured Compose database user. Run verification
+regularly and before relying on a backup; a successful dump alone does not prove
+recoverability. Never restore directly over the live application database.
+
 For an unresponsive page, inspect all three signals:
 
 1. Browser DevTools **Console** and **Network**. In development, main-thread
@@ -95,6 +146,16 @@ button to choose a month and year directly, or **This month** to return to the
 current period. Selecting a month updates the `month` URL parameter so the
 period can be bookmarked or reloaded.
 
+## Monthly category balance carry-over
+
+Expense and savings category balances carry forward automatically, including
+negative balances from overspending. The next month's available amount is the
+current allocation plus all prior allocations minus all spending through the
+previous month and current-month spending. The calculation is derived from
+existing allocations and transactions; it does not rewrite prior months or
+create artificial transactions. Income categories and transfers are not part
+of this carry-over.
+
 ## CSV transaction import
 
 From the movements view, choose **Import CSV** and select a UTF-8 CSV file
@@ -105,7 +166,9 @@ category, amount, and note mappings; destination is used for transfers.
 
 **Prepare preview** validates each row, checks existing transactions for
 duplicates, and leaves likely duplicates unchecked. Review and select rows
-before confirming import. Invalid rows cannot be selected. The provided CSV
+before confirming import. Category may be left blank to send an income or
+expense to the unclassified inbox; transfers remain uncategorized by design.
+Invalid rows cannot be selected. The provided CSV
 template remains the simplest format; mapping supports alternate header names,
 not arbitrary date formats or translated transaction type values.
 

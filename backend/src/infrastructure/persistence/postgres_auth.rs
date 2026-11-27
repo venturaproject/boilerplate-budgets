@@ -4,7 +4,7 @@ use uuid::Uuid;
 
 use crate::domain::auth::{
     AccessPermission, AccessRole, Account, AuthRepository, CreateAccountError, CredentialAccount,
-    Role, UpdateAccountError,
+    Role, UpdateAccountError, UserActivityEvent, UserActivityPage,
 };
 
 pub struct PostgresAuthRepository {
@@ -74,21 +74,93 @@ impl AuthRepository for PostgresAuthRepository {
         user_id: Uuid,
         expires_at: DateTime<Utc>,
     ) -> anyhow::Result<()> {
+        let mut transaction = self.pool.begin().await?;
         sqlx::query("INSERT INTO app_sessions(token_hash,user_id,expires_at) VALUES($1,$2,$3)")
             .bind(token_hash)
             .bind(user_id)
             .bind(expires_at)
-            .execute(&self.pool)
+            .execute(&mut *transaction)
             .await?;
+        insert_user_activity(
+            &mut transaction,
+            user_id,
+            Some(user_id),
+            "session_started",
+            serde_json::json!({}),
+        )
+        .await?;
+        transaction.commit().await?;
         Ok(())
     }
 
     async fn delete_session(&self, token_hash: &str) -> anyhow::Result<()> {
-        sqlx::query("DELETE FROM app_sessions WHERE token_hash=$1")
-            .bind(token_hash)
-            .execute(&self.pool)
+        let mut transaction = self.pool.begin().await?;
+        let user_id: Option<Uuid> =
+            sqlx::query_scalar("DELETE FROM app_sessions WHERE token_hash=$1 RETURNING user_id")
+                .bind(token_hash)
+                .fetch_optional(&mut *transaction)
+                .await?;
+        if let Some(user_id) = user_id {
+            insert_user_activity(
+                &mut transaction,
+                user_id,
+                Some(user_id),
+                "session_ended",
+                serde_json::json!({}),
+            )
             .await?;
+        }
+        transaction.commit().await?;
         Ok(())
+    }
+
+    async fn list_user_activity(
+        &self,
+        user_id: Uuid,
+        page: u32,
+        page_size: u32,
+    ) -> anyhow::Result<Option<UserActivityPage>> {
+        let exists: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM app_users WHERE id=$1)")
+            .bind(user_id)
+            .fetch_one(&self.pool)
+            .await?;
+        if !exists {
+            return Ok(None);
+        }
+        let total: i64 = sqlx::query_scalar(
+            "SELECT COUNT(*)::BIGINT FROM app_user_activity_events WHERE target_user_id=$1",
+        )
+        .bind(user_id)
+        .fetch_one(&self.pool)
+        .await?;
+        let offset = i64::from(page - 1) * i64::from(page_size);
+        let rows = sqlx::query(
+            "SELECT e.id,e.event_type,e.details,e.created_at,actor.display_name AS actor_display_name,actor.email AS actor_email FROM app_user_activity_events e LEFT JOIN app_users actor ON actor.id=e.actor_user_id WHERE e.target_user_id=$1 ORDER BY e.created_at DESC,e.id DESC LIMIT $2 OFFSET $3",
+        )
+        .bind(user_id)
+        .bind(i64::from(page_size))
+        .bind(offset)
+        .fetch_all(&self.pool)
+        .await?;
+        let items = rows
+            .iter()
+            .map(|row| {
+                Ok(UserActivityEvent {
+                    id: row.try_get("id")?,
+                    event_type: row.try_get("event_type")?,
+                    actor_display_name: row.try_get("actor_display_name")?,
+                    actor_email: row.try_get("actor_email")?,
+                    details: row.try_get("details")?,
+                    created_at: row.try_get("created_at")?,
+                })
+            })
+            .collect::<anyhow::Result<Vec<_>>>()?;
+        Ok(Some(UserActivityPage {
+            items,
+            total,
+            page,
+            page_size,
+        }))
     }
 
     async fn list_accounts(&self) -> anyhow::Result<Vec<Account>> {
@@ -102,6 +174,7 @@ impl AuthRepository for PostgresAuthRepository {
         display_name: &str,
         password_hash: &str,
         role: Role,
+        actor_id: Option<Uuid>,
     ) -> Result<Account, CreateAccountError> {
         let mut transaction = self
             .pool
@@ -170,6 +243,15 @@ impl AuthRepository for PostgresAuthRepository {
         .execute(&mut *transaction)
         .await
         .map_err(|_| CreateAccountError::Persistence)?;
+        insert_user_activity(
+            &mut transaction,
+            user_id,
+            actor_id,
+            "user_created",
+            serde_json::json!({}),
+        )
+        .await
+        .map_err(|_| CreateAccountError::Persistence)?;
         transaction
             .commit()
             .await
@@ -184,14 +266,39 @@ impl AuthRepository for PostgresAuthRepository {
         .and_then(|row| account_from_row(&row).map_err(|_| CreateAccountError::Persistence))
     }
 
-    async fn set_active(&self, id: Uuid, active: bool) -> anyhow::Result<bool> {
+    async fn set_active(&self, id: Uuid, active: bool, actor_id: Uuid) -> anyhow::Result<bool> {
         let mut transaction = self.pool.begin().await?;
-        let result = sqlx::query("UPDATE app_users SET active=$2 WHERE id=$1")
+        let previous_active: Option<bool> =
+            sqlx::query_scalar("SELECT active FROM app_users WHERE id=$1 FOR UPDATE")
+                .bind(id)
+                .fetch_optional(&mut *transaction)
+                .await?;
+        let Some(previous_active) = previous_active else {
+            transaction.commit().await?;
+            return Ok(false);
+        };
+        if previous_active == active {
+            transaction.commit().await?;
+            return Ok(true);
+        }
+        sqlx::query("UPDATE app_users SET active=$2 WHERE id=$1")
             .bind(id)
             .bind(active)
             .execute(&mut *transaction)
             .await?;
-        if result.rows_affected() == 1 && !active {
+        insert_user_activity(
+            &mut transaction,
+            id,
+            Some(actor_id),
+            if active {
+                "user_activated"
+            } else {
+                "user_deactivated"
+            },
+            serde_json::json!({}),
+        )
+        .await?;
+        if !active {
             sqlx::query("UPDATE app_api_clients SET active=FALSE WHERE user_id=$1")
                 .bind(id)
                 .execute(&mut *transaction)
@@ -202,9 +309,27 @@ impl AuthRepository for PostgresAuthRepository {
             .bind(id)
             .execute(&mut *transaction)
             .await?;
+            let revoked_sessions = sqlx::query("DELETE FROM app_sessions WHERE user_id=$1")
+                .bind(id)
+                .execute(&mut *transaction)
+                .await?
+                .rows_affected();
+            if revoked_sessions > 0 {
+                insert_user_activity(
+                    &mut transaction,
+                    id,
+                    Some(actor_id),
+                    "sessions_revoked",
+                    serde_json::json!({
+                        "count": revoked_sessions,
+                        "reason": "user_deactivated"
+                    }),
+                )
+                .await?;
+            }
         }
         transaction.commit().await?;
-        Ok(result.rows_affected() == 1)
+        Ok(true)
     }
 
     async fn update_account(
@@ -212,14 +337,39 @@ impl AuthRepository for PostgresAuthRepository {
         id: Uuid,
         email: &str,
         display_name: &str,
+        actor_id: Uuid,
     ) -> Result<Option<Account>, UpdateAccountError> {
+        let mut transaction = self
+            .pool
+            .begin()
+            .await
+            .map_err(|_| UpdateAccountError::Persistence)?;
+        let previous =
+            sqlx::query("SELECT email,display_name FROM app_users WHERE id=$1 FOR UPDATE")
+                .bind(id)
+                .fetch_optional(&mut *transaction)
+                .await
+                .map_err(|_| UpdateAccountError::Persistence)?;
+        let Some(previous) = previous else {
+            transaction
+                .rollback()
+                .await
+                .map_err(|_| UpdateAccountError::Persistence)?;
+            return Ok(None);
+        };
+        let previous_email: String = previous
+            .try_get("email")
+            .map_err(|_| UpdateAccountError::Persistence)?;
+        let previous_name: String = previous
+            .try_get("display_name")
+            .map_err(|_| UpdateAccountError::Persistence)?;
         let row = sqlx::query(
             "UPDATE app_users u SET email=$2,display_name=$3 WHERE id=$1 RETURNING id,email,display_name,role,active,created_at,ARRAY(SELECT r.name FROM app_user_roles ur JOIN app_roles r ON r.id=ur.role_id WHERE ur.user_id=u.id ORDER BY r.name) AS roles,ARRAY(SELECT DISTINCT rp.permission_name FROM app_user_roles ur JOIN app_role_permissions rp ON rp.role_id=ur.role_id WHERE ur.user_id=u.id ORDER BY rp.permission_name) AS permissions",
         )
         .bind(id)
         .bind(email)
         .bind(display_name)
-        .fetch_optional(&self.pool)
+        .fetch_optional(&mut *transaction)
         .await
         .map_err(|error| {
             if error
@@ -231,16 +381,37 @@ impl AuthRepository for PostgresAuthRepository {
                 UpdateAccountError::Persistence
             }
         })?;
-        row.map(|row| account_from_row(&row).map_err(|_| UpdateAccountError::Persistence))
-            .transpose()
-    }
-
-    async fn delete_user_sessions(&self, id: Uuid) -> anyhow::Result<()> {
-        sqlx::query("DELETE FROM app_sessions WHERE user_id=$1")
-            .bind(id)
-            .execute(&self.pool)
-            .await?;
-        Ok(())
+        let Some(row) = row else {
+            transaction
+                .rollback()
+                .await
+                .map_err(|_| UpdateAccountError::Persistence)?;
+            return Ok(None);
+        };
+        let account = account_from_row(&row).map_err(|_| UpdateAccountError::Persistence)?;
+        let mut changed_fields = Vec::new();
+        if previous_email != email {
+            changed_fields.push("email");
+        }
+        if previous_name != display_name {
+            changed_fields.push("display_name");
+        }
+        if !changed_fields.is_empty() {
+            insert_user_activity(
+                &mut transaction,
+                id,
+                Some(actor_id),
+                "user_profile_updated",
+                serde_json::json!({ "changed_fields": changed_fields }),
+            )
+            .await
+            .map_err(|_| UpdateAccountError::Persistence)?;
+        }
+        transaction
+            .commit()
+            .await
+            .map_err(|_| UpdateAccountError::Persistence)?;
+        Ok(Some(account))
     }
 
     async fn change_password_hash(&self, id: Uuid, password_hash: &str) -> anyhow::Result<bool> {
@@ -252,10 +423,32 @@ impl AuthRepository for PostgresAuthRepository {
                 .execute(&mut *transaction)
                 .await?;
         if result.rows_affected() == 1 {
-            sqlx::query("DELETE FROM app_sessions WHERE user_id=$1")
+            let revoked_sessions = sqlx::query("DELETE FROM app_sessions WHERE user_id=$1")
                 .bind(id)
                 .execute(&mut *transaction)
+                .await?
+                .rows_affected();
+            insert_user_activity(
+                &mut transaction,
+                id,
+                Some(id),
+                "password_changed",
+                serde_json::json!({}),
+            )
+            .await?;
+            if revoked_sessions > 0 {
+                insert_user_activity(
+                    &mut transaction,
+                    id,
+                    Some(id),
+                    "sessions_revoked",
+                    serde_json::json!({
+                        "count": revoked_sessions,
+                        "reason": "password_changed"
+                    }),
+                )
                 .await?;
+            }
             transaction.commit().await?;
             Ok(true)
         } else {
@@ -338,19 +531,30 @@ impl AuthRepository for PostgresAuthRepository {
         id: Uuid,
         description: &str,
         permissions: &[String],
+        actor_id: Uuid,
     ) -> anyhow::Result<Option<AccessRole>> {
         let mut transaction = self.pool.begin().await?;
-        let row = sqlx::query(
-            "UPDATE app_roles SET description=$2 WHERE id=$1 AND system=FALSE RETURNING id",
+        let role_name: Option<String> = sqlx::query_scalar(
+            "SELECT name FROM app_roles WHERE id=$1 AND system=FALSE FOR UPDATE",
         )
         .bind(id)
-        .bind(description)
         .fetch_optional(&mut *transaction)
         .await?;
-        if row.is_none() {
+        let Some(role_name) = role_name else {
             transaction.rollback().await?;
             return Ok(None);
-        }
+        };
+        let previous_permissions: Vec<String> = sqlx::query_scalar(
+            "SELECT permission_name FROM app_role_permissions WHERE role_id=$1 ORDER BY permission_name",
+        )
+        .bind(id)
+        .fetch_all(&mut *transaction)
+        .await?;
+        sqlx::query("UPDATE app_roles SET description=$2 WHERE id=$1")
+            .bind(id)
+            .bind(description)
+            .execute(&mut *transaction)
+            .await?;
         sqlx::query("DELETE FROM app_role_permissions WHERE role_id=$1")
             .bind(id)
             .execute(&mut *transaction)
@@ -361,6 +565,29 @@ impl AuthRepository for PostgresAuthRepository {
                 .bind(permission)
                 .execute(&mut *transaction)
                 .await?;
+        }
+        let mut current_permissions = permissions.to_vec();
+        current_permissions.sort();
+        if previous_permissions != current_permissions {
+            let user_ids: Vec<Uuid> =
+                sqlx::query_scalar("SELECT user_id FROM app_user_roles WHERE role_id=$1")
+                    .bind(id)
+                    .fetch_all(&mut *transaction)
+                    .await?;
+            for user_id in user_ids {
+                insert_user_activity(
+                    &mut transaction,
+                    user_id,
+                    Some(actor_id),
+                    "role_permissions_changed",
+                    serde_json::json!({
+                        "role": &role_name,
+                        "permissions_before": &previous_permissions,
+                        "permissions_after": &current_permissions
+                    }),
+                )
+                .await?;
+            }
         }
         transaction.commit().await?;
         fetch_access_role(&self.pool, id).await
@@ -386,7 +613,12 @@ impl AuthRepository for PostgresAuthRepository {
         rows.iter().map(access_role_from_row).collect()
     }
 
-    async fn set_user_roles(&self, user_id: Uuid, role_ids: &[Uuid]) -> anyhow::Result<bool> {
+    async fn set_user_roles(
+        &self,
+        user_id: Uuid,
+        role_ids: &[Uuid],
+        actor_id: Uuid,
+    ) -> anyhow::Result<bool> {
         let mut transaction = self.pool.begin().await?;
         let exists: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM app_users WHERE id=$1)")
             .bind(user_id)
@@ -405,6 +637,12 @@ impl AuthRepository for PostgresAuthRepository {
             transaction.rollback().await?;
             anyhow::bail!("Unknown role id");
         }
+        let roles_before: Vec<String> = sqlx::query_scalar(
+            "SELECT r.name FROM app_user_roles ur JOIN app_roles r ON r.id=ur.role_id WHERE ur.user_id=$1 ORDER BY r.name",
+        )
+        .bind(user_id)
+        .fetch_all(&mut *transaction)
+        .await?;
         sqlx::query("DELETE FROM app_user_roles WHERE user_id=$1")
             .bind(user_id)
             .execute(&mut *transaction)
@@ -427,9 +665,47 @@ impl AuthRepository for PostgresAuthRepository {
             .bind(if admin_access { "admin" } else { "user" })
             .execute(&mut *transaction)
             .await?;
+        let roles_after: Vec<String> = sqlx::query_scalar(
+            "SELECT r.name FROM app_user_roles ur JOIN app_roles r ON r.id=ur.role_id WHERE ur.user_id=$1 ORDER BY r.name",
+        )
+        .bind(user_id)
+        .fetch_all(&mut *transaction)
+        .await?;
+        if roles_before != roles_after {
+            insert_user_activity(
+                &mut transaction,
+                user_id,
+                Some(actor_id),
+                "roles_changed",
+                serde_json::json!({
+                    "roles_before": roles_before,
+                    "roles_after": roles_after
+                }),
+            )
+            .await?;
+        }
         transaction.commit().await?;
         Ok(true)
     }
+}
+
+async fn insert_user_activity(
+    transaction: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    target_user_id: Uuid,
+    actor_user_id: Option<Uuid>,
+    event_type: &str,
+    details: serde_json::Value,
+) -> anyhow::Result<()> {
+    sqlx::query(
+        "INSERT INTO app_user_activity_events(target_user_id,actor_user_id,event_type,details) VALUES($1,$2,$3,$4)",
+    )
+    .bind(target_user_id)
+    .bind(actor_user_id)
+    .bind(event_type)
+    .bind(details)
+    .execute(&mut **transaction)
+    .await?;
+    Ok(())
 }
 
 async fn fetch_access_role(pool: &PgPool, id: Uuid) -> anyhow::Result<Option<AccessRole>> {

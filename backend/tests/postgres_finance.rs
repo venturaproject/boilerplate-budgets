@@ -79,6 +79,8 @@ async fn savings_goals_track_category_contributions_and_are_workspace_scoped(poo
                 category_id: Some(savings.id),
                 kind: TransactionKind::Expense,
                 amount_minor: 25_000,
+                budget_amount_minor: Some(25_000),
+                budget_exchange_rate_scaled: Some(100_000_000),
                 occurred_on: NaiveDate::from_ymd_opt(2026, 11, 10).unwrap(),
                 note: "Savings contribution".into(),
                 transfer_account_id: None,
@@ -106,6 +108,267 @@ async fn savings_goals_track_category_contributions_and_are_workspace_scoped(poo
             .unwrap()
             .is_none()
     );
+}
+
+#[sqlx::test(migrations = "./migrations")]
+#[ignore = "requires PostgreSQL; run inside the Compose API container with --ignored"]
+async fn unclassified_transactions_are_listed_and_suggestions_are_reviewable(pool: PgPool) {
+    let repository = PostgresFinanceRepository::new(pool.clone());
+    let (user_id, _) = create_user_workspace(&pool, "unclassified").await;
+    let account = repository
+        .create_account(user_id, "Checking", &Currency::new("EUR").unwrap(), 0)
+        .await
+        .unwrap()
+        .unwrap();
+    let groceries = repository
+        .create_category(user_id, "Groceries", crate_kind("expense"), "#558866", None)
+        .await
+        .unwrap()
+        .unwrap();
+    let other_expense = repository
+        .create_category(user_id, "Household", crate_kind("expense"), "#667788", None)
+        .await
+        .unwrap()
+        .unwrap();
+    let date = NaiveDate::from_ymd_opt(2026, 11, 8).unwrap();
+    let categorized = repository
+        .create_transaction(
+            user_id,
+            &TransactionDraft {
+                account_id: account.id,
+                category_id: Some(groceries.id),
+                kind: TransactionKind::Expense,
+                amount_minor: 2_500,
+                budget_amount_minor: Some(2_500),
+                budget_exchange_rate_scaled: Some(100_000_000),
+                occurred_on: date,
+                note: "Market purchase".into(),
+                transfer_account_id: None,
+            },
+        )
+        .await
+        .unwrap()
+        .unwrap();
+    let pending = repository
+        .create_transaction(
+            user_id,
+            &TransactionDraft {
+                account_id: account.id,
+                category_id: None,
+                kind: TransactionKind::Expense,
+                amount_minor: 3_000,
+                budget_amount_minor: Some(3_000),
+                budget_exchange_rate_scaled: Some(100_000_000),
+                occurred_on: date,
+                note: "  market purchase ".into(),
+                transfer_account_id: None,
+            },
+        )
+        .await
+        .unwrap()
+        .unwrap();
+    let filters = TransactionFilters {
+        month: NaiveDate::from_ymd_opt(2026, 11, 1).unwrap(),
+        query: None,
+        kind: None,
+        account_id: None,
+        category_id: None,
+        unclassified_only: true,
+        date_from: None,
+        date_to: None,
+        page: 1,
+        page_size: 25,
+        sort_by: None,
+        sort_descending: false,
+    };
+    let inbox = repository
+        .list_transactions(user_id, &filters)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(inbox.total, 1);
+    assert_eq!(inbox.items[0].id, pending.id);
+    assert_eq!(inbox.items[0].suggested_category_id, Some(groceries.id));
+    assert_eq!(
+        inbox.items[0].suggested_category_name.as_deref(),
+        Some("Groceries")
+    );
+
+    let conflicted = repository
+        .create_transaction(
+            user_id,
+            &TransactionDraft {
+                account_id: account.id,
+                category_id: Some(other_expense.id),
+                kind: TransactionKind::Expense,
+                amount_minor: 1_500,
+                budget_amount_minor: Some(1_500),
+                budget_exchange_rate_scaled: Some(100_000_000),
+                occurred_on: date,
+                note: "Market purchase".into(),
+                transfer_account_id: None,
+            },
+        )
+        .await
+        .unwrap()
+        .unwrap();
+    let inbox = repository
+        .list_transactions(user_id, &filters)
+        .await
+        .unwrap()
+        .unwrap();
+    let pending = inbox
+        .items
+        .iter()
+        .find(|item| item.id == pending.id)
+        .unwrap();
+    assert_eq!(pending.suggested_category_id, None);
+    assert_eq!(conflicted.suggested_category_id, None);
+
+    let mut classified = pending.clone();
+    classified.category_id = Some(groceries.id);
+    let saved = repository
+        .update_transaction(
+            user_id,
+            pending.id,
+            &TransactionDraft {
+                account_id: account.id,
+                category_id: classified.category_id,
+                kind: TransactionKind::Expense,
+                amount_minor: pending.amount_minor,
+                budget_amount_minor: Some(pending.amount_minor),
+                budget_exchange_rate_scaled: Some(100_000_000),
+                occurred_on: pending.occurred_on,
+                note: pending.note.clone(),
+                transfer_account_id: None,
+            },
+        )
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(saved.category_id, Some(groceries.id));
+    assert_eq!(
+        repository
+            .list_transactions(user_id, &filters)
+            .await
+            .unwrap()
+            .unwrap()
+            .total,
+        0
+    );
+    assert_ne!(categorized.id, saved.id);
+}
+
+#[sqlx::test(migrations = "./migrations")]
+#[ignore = "requires PostgreSQL; run inside the Compose API container with --ignored"]
+async fn month_overview_carries_positive_and_negative_category_balances_forward(pool: PgPool) {
+    let repository = PostgresFinanceRepository::new(pool.clone());
+    let (user_id, _) = create_user_workspace(&pool, "carryover").await;
+    let account = repository
+        .create_account(user_id, "Checking", &Currency::new("EUR").unwrap(), 0)
+        .await
+        .unwrap()
+        .unwrap();
+    let overspent = repository
+        .create_category(user_id, "Overspent", crate_kind("expense"), "#aa3344", None)
+        .await
+        .unwrap()
+        .unwrap();
+    let underspent = repository
+        .create_category(
+            user_id,
+            "Underspent",
+            crate_kind("expense"),
+            "#33aa44",
+            None,
+        )
+        .await
+        .unwrap()
+        .unwrap();
+    let october = NaiveDate::from_ymd_opt(2026, 10, 1).unwrap();
+    let november = NaiveDate::from_ymd_opt(2026, 11, 1).unwrap();
+    assert!(
+        repository
+            .save_allocations(
+                user_id,
+                october,
+                &[(overspent.id, 10_000), (underspent.id, 9_000)],
+            )
+            .await
+            .unwrap()
+    );
+    for (category_id, amount_minor, note) in [
+        (overspent.id, 12_000, "overspent in October"),
+        (underspent.id, 6_000, "underspent in October"),
+    ] {
+        repository
+            .create_transaction(
+                user_id,
+                &TransactionDraft {
+                    account_id: account.id,
+                    category_id: Some(category_id),
+                    kind: TransactionKind::Expense,
+                    amount_minor,
+                    budget_amount_minor: Some(amount_minor),
+                    budget_exchange_rate_scaled: Some(100_000_000),
+                    occurred_on: NaiveDate::from_ymd_opt(2026, 10, 15).unwrap(),
+                    note: note.into(),
+                    transfer_account_id: None,
+                },
+            )
+            .await
+            .unwrap()
+            .unwrap();
+    }
+    assert!(
+        repository
+            .save_allocations(
+                user_id,
+                november,
+                &[(overspent.id, 5_000), (underspent.id, 2_000)],
+            )
+            .await
+            .unwrap()
+    );
+    repository
+        .create_transaction(
+            user_id,
+            &TransactionDraft {
+                account_id: account.id,
+                category_id: Some(overspent.id),
+                kind: TransactionKind::Expense,
+                amount_minor: 1_000,
+                budget_amount_minor: Some(1_000),
+                budget_exchange_rate_scaled: Some(100_000_000),
+                occurred_on: NaiveDate::from_ymd_opt(2026, 11, 10).unwrap(),
+                note: "November expense".into(),
+                transfer_account_id: None,
+            },
+        )
+        .await
+        .unwrap()
+        .unwrap();
+    let overview = repository
+        .month_overview(user_id, november)
+        .await
+        .unwrap()
+        .unwrap();
+    let overspent_line = overview
+        .categories
+        .iter()
+        .find(|line| line.category.id == overspent.id)
+        .unwrap();
+    assert_eq!(overspent_line.carryover_minor, -2_000);
+    assert_eq!(overspent_line.planned_minor, 5_000);
+    assert_eq!(overspent_line.spent_minor, 1_000);
+    let underspent_line = overview
+        .categories
+        .iter()
+        .find(|line| line.category.id == underspent.id)
+        .unwrap();
+    assert_eq!(underspent_line.carryover_minor, 3_000);
+    assert_eq!(underspent_line.planned_minor, 2_000);
+    assert_eq!(underspent_line.spent_minor, 0);
 }
 
 #[sqlx::test(migrations = "./migrations")]
@@ -185,6 +448,8 @@ async fn finance_repository_scopes_persists_filters_and_recalculates_balances(po
                 category_id: Some(income.id),
                 kind: TransactionKind::Income,
                 amount_minor: 100_000,
+                budget_amount_minor: Some(100_000),
+                budget_exchange_rate_scaled: Some(100_000_000),
                 occurred_on: first_date,
                 note: "Monthly salary".into(),
                 transfer_account_id: None,
@@ -201,6 +466,8 @@ async fn finance_repository_scopes_persists_filters_and_recalculates_balances(po
                 category_id: Some(rent.id),
                 kind: TransactionKind::Expense,
                 amount_minor: 15_000,
+                budget_amount_minor: Some(15_000),
+                budget_exchange_rate_scaled: Some(100_000_000),
                 occurred_on: first_date,
                 note: "Rent payment".into(),
                 transfer_account_id: None,
@@ -217,6 +484,8 @@ async fn finance_repository_scopes_persists_filters_and_recalculates_balances(po
                 category_id: Some(food.id),
                 kind: TransactionKind::Expense,
                 amount_minor: 2_000,
+                budget_amount_minor: Some(2_000),
+                budget_exchange_rate_scaled: Some(100_000_000),
                 occurred_on: second_date,
                 note: "Groceries".into(),
                 transfer_account_id: None,
@@ -233,6 +502,8 @@ async fn finance_repository_scopes_persists_filters_and_recalculates_balances(po
                 category_id: None,
                 kind: TransactionKind::Transfer,
                 amount_minor: 5_000,
+                budget_amount_minor: None,
+                budget_exchange_rate_scaled: None,
                 occurred_on: second_date,
                 note: "Move to reserve".into(),
                 transfer_account_id: Some(destination.id),
@@ -250,6 +521,8 @@ async fn finance_repository_scopes_persists_filters_and_recalculates_balances(po
                     category_id: Some(foreign_category.id),
                     kind: TransactionKind::Expense,
                     amount_minor: 500,
+                    budget_amount_minor: Some(500),
+                    budget_exchange_rate_scaled: Some(100_000_000),
                     occurred_on: first_date,
                     note: "cross-workspace".into(),
                     transfer_account_id: None,
@@ -318,6 +591,7 @@ async fn finance_repository_scopes_persists_filters_and_recalculates_balances(po
                 kind: Some(TransactionKind::Expense),
                 account_id: Some(main.id),
                 category_id: Some(rent.id),
+                unclassified_only: false,
                 date_from: Some(first_date),
                 date_to: Some(first_date),
                 page: 1,
@@ -341,6 +615,7 @@ async fn finance_repository_scopes_persists_filters_and_recalculates_balances(po
                 kind: None,
                 account_id: None,
                 category_id: None,
+                unclassified_only: false,
                 date_from: None,
                 date_to: None,
                 page: 1,
@@ -370,6 +645,7 @@ async fn finance_repository_scopes_persists_filters_and_recalculates_balances(po
                 kind: Some(TransactionKind::Expense),
                 account_id: None,
                 category_id: None,
+                unclassified_only: false,
                 date_from: None,
                 date_to: None,
                 page: 1,
@@ -393,6 +669,8 @@ async fn finance_repository_scopes_persists_filters_and_recalculates_balances(po
                 category_id: Some(rent.id),
                 kind: TransactionKind::Expense,
                 amount_minor: 18_000,
+                budget_amount_minor: Some(18_000),
+                budget_exchange_rate_scaled: Some(100_000_000),
                 occurred_on: second_date,
                 note: "Updated rent".into(),
                 transfer_account_id: None,
@@ -412,6 +690,8 @@ async fn finance_repository_scopes_persists_filters_and_recalculates_balances(po
                     category_id: Some(foreign_category.id),
                     kind: TransactionKind::Expense,
                     amount_minor: 1,
+                    budget_amount_minor: Some(1),
+                    budget_exchange_rate_scaled: Some(100_000_000),
                     occurred_on: second_date,
                     note: "unauthorized".into(),
                     transfer_account_id: None,
@@ -461,6 +741,8 @@ async fn finance_repository_scopes_persists_filters_and_recalculates_balances(po
                     category_id: Some(rent.id),
                     kind: TransactionKind::Expense,
                     amount_minor: 100,
+                    budget_amount_minor: Some(100),
+                    budget_exchange_rate_scaled: Some(100_000_000),
                     occurred_on: second_date,
                     note: "archived account".into(),
                     transfer_account_id: None,
@@ -519,6 +801,8 @@ async fn finance_repository_scopes_persists_filters_and_recalculates_balances(po
                     category_id: Some(food.id),
                     kind: TransactionKind::Expense,
                     amount_minor: 100,
+                    budget_amount_minor: Some(100),
+                    budget_exchange_rate_scaled: Some(100_000_000),
                     occurred_on: second_date,
                     note: "archived category".into(),
                     transfer_account_id: None,
@@ -537,6 +821,7 @@ async fn finance_repository_scopes_persists_filters_and_recalculates_balances(po
                 kind: None,
                 account_id: None,
                 category_id: None,
+                unclassified_only: false,
                 date_from: None,
                 date_to: None,
                 page: 1,
@@ -590,6 +875,7 @@ async fn finance_repository_scopes_persists_filters_and_recalculates_balances(po
                     kind: None,
                     account_id: None,
                     category_id: None,
+                    unclassified_only: false,
                     date_from: None,
                     date_to: None,
                     page: 1,
@@ -655,6 +941,8 @@ async fn recurring_occurrences_are_recorded_or_skipped_and_advance_once(pool: Pg
                 category_id: Some(category.id),
                 kind: TransactionKind::Expense,
                 amount_minor: 95_000,
+                budget_amount_minor: Some(95_000),
+                budget_exchange_rate_scaled: Some(100_000_000),
                 occurred_on: due,
                 note: "Monthly rent".into(),
                 transfer_account_id: None,
@@ -674,6 +962,8 @@ async fn recurring_occurrences_are_recorded_or_skipped_and_advance_once(pool: Pg
                 category_id: Some(category.id),
                 kind: TransactionKind::Expense,
                 amount_minor: 96_500,
+                budget_amount_minor: Some(96_500),
+                budget_exchange_rate_scaled: Some(100_000_000),
                 occurred_on: due,
                 note: "Monthly rent updated".into(),
                 transfer_account_id: None,
@@ -814,6 +1104,8 @@ async fn entity_events_create_persistent_notifications_for_all_workspace_members
         category_id: Some(category.id),
         kind: TransactionKind::Expense,
         amount_minor: 1_000,
+        budget_amount_minor: Some(1_000),
+        budget_exchange_rate_scaled: Some(100_000_000),
         occurred_on: NaiveDate::from_ymd_opt(2026, 11, 5).unwrap(),
         note: "Lunch".to_owned(),
         transfer_account_id: None,
@@ -825,6 +1117,7 @@ async fn entity_events_create_persistent_notifications_for_all_workspace_members
         .unwrap();
     let mut updated_draft = draft;
     updated_draft.amount_minor = 1_200;
+    updated_draft.budget_amount_minor = Some(1_200);
     finance
         .update_transaction(owner_id, transaction.id, &updated_draft)
         .await
@@ -912,6 +1205,204 @@ async fn entity_events_create_persistent_notifications_for_all_workspace_members
             .iter()
             .all(|notice| notice.id != event.id)
     );
+}
+
+#[sqlx::test(migrations = "./migrations")]
+#[ignore = "requires PostgreSQL; run inside the Compose API container with --ignored"]
+async fn foreign_currency_transactions_use_fixed_budget_conversion_and_preserve_account_currency(
+    pool: PgPool,
+) {
+    let repository = PostgresFinanceRepository::new(pool.clone());
+    let (user_id, workspace_id) = create_user_workspace(&pool, "multi-currency").await;
+    let category = repository
+        .create_category(user_id, "Food", crate_kind("expense"), "#aa3344", None)
+        .await
+        .unwrap()
+        .unwrap();
+    let usd = repository
+        .create_account(user_id, "USD account", &Currency::new("USD").unwrap(), 0)
+        .await
+        .unwrap()
+        .unwrap();
+    let eur = repository
+        .create_account(user_id, "EUR account", &Currency::new("EUR").unwrap(), 0)
+        .await
+        .unwrap()
+        .unwrap();
+    let month = NaiveDate::from_ymd_opt(2026, 11, 1).unwrap();
+    assert!(
+        repository
+            .save_allocations(user_id, month, &[(category.id, 20_000)])
+            .await
+            .unwrap()
+    );
+    let missing_rate = repository
+        .create_transaction(
+            user_id,
+            &TransactionDraft {
+                account_id: usd.id,
+                category_id: Some(category.id),
+                kind: TransactionKind::Expense,
+                amount_minor: 100,
+                budget_amount_minor: None,
+                budget_exchange_rate_scaled: None,
+                occurred_on: NaiveDate::from_ymd_opt(2026, 11, 9).unwrap(),
+                note: "Missing rate rejected".into(),
+                transfer_account_id: None,
+            },
+        )
+        .await
+        .unwrap();
+    assert!(missing_rate.is_none());
+    assert!(
+        repository
+            .create_transaction(
+                user_id,
+                &TransactionDraft {
+                    account_id: usd.id,
+                    category_id: None,
+                    kind: TransactionKind::Transfer,
+                    amount_minor: 100,
+                    budget_amount_minor: None,
+                    budget_exchange_rate_scaled: None,
+                    occurred_on: NaiveDate::from_ymd_opt(2026, 11, 9).unwrap(),
+                    note: "Cross-currency transfer".into(),
+                    transfer_account_id: Some(eur.id),
+                },
+            )
+            .await
+            .unwrap()
+            .is_none()
+    );
+    let movement = repository
+        .create_transaction(
+            user_id,
+            &TransactionDraft {
+                account_id: usd.id,
+                category_id: Some(category.id),
+                kind: TransactionKind::Expense,
+                amount_minor: 10_000,
+                budget_amount_minor: Some(10_800),
+                budget_exchange_rate_scaled: Some(108_000_000),
+                occurred_on: NaiveDate::from_ymd_opt(2026, 11, 10).unwrap(),
+                note: "Foreign expense".into(),
+                transfer_account_id: None,
+            },
+        )
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(movement.amount_minor, 10_000);
+    assert_eq!(movement.currency.code(), "USD");
+    assert_eq!(movement.budget_amount_minor, Some(10_800));
+    assert_eq!(movement.budget_exchange_rate_scaled, Some(108_000_000));
+    let overview = repository
+        .month_overview(user_id, month)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(overview.expense_minor, 10_800);
+    assert_eq!(overview.categories[0].spent_minor, 10_800);
+    assert_eq!(overview.unconverted_transactions_count, 0);
+    let rounded = repository
+        .create_transaction(
+            user_id,
+            &TransactionDraft {
+                account_id: usd.id,
+                category_id: Some(category.id),
+                kind: TransactionKind::Expense,
+                amount_minor: 1,
+                budget_amount_minor: Some(2),
+                budget_exchange_rate_scaled: Some(150_000_000),
+                occurred_on: NaiveDate::from_ymd_opt(2026, 11, 11).unwrap(),
+                note: "Rounded conversion".into(),
+                transfer_account_id: None,
+            },
+        )
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(rounded.budget_amount_minor, Some(2));
+    let report = repository
+        .financial_report(
+            user_id,
+            &FinancialReportFilters {
+                date_from: NaiveDate::from_ymd_opt(2026, 11, 1).unwrap(),
+                date_to: NaiveDate::from_ymd_opt(2026, 11, 30).unwrap(),
+                account_id: Some(usd.id),
+                category_id: Some(category.id),
+            },
+        )
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(report.expense_minor, 10_802);
+    assert_eq!(report.currency.code(), "EUR");
+
+    sqlx::query(
+        "INSERT INTO transactions(workspace_id,account_id,category_id,kind,amount_minor,currency,occurred_on,note) VALUES($1,$2,$3,'expense',500,'USD','2026-11-12','historical no rate')",
+    )
+    .bind(workspace_id)
+    .bind(usd.id)
+    .bind(category.id)
+    .execute(&pool)
+    .await
+    .unwrap();
+    let overview = repository
+        .month_overview(user_id, month)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(overview.expense_minor, 10_802);
+    assert_eq!(overview.unconverted_transactions_count, 1);
+}
+
+#[sqlx::test(migrations = "./migrations")]
+#[ignore = "requires PostgreSQL; run inside the Compose API container with --ignored"]
+async fn recurring_foreign_currency_occurrences_keep_the_saved_conversion(pool: PgPool) {
+    let repository = PostgresFinanceRepository::new(pool.clone());
+    let (user_id, _) = create_user_workspace(&pool, "foreign-recurring").await;
+    let account = repository
+        .create_account(user_id, "USD account", &Currency::new("USD").unwrap(), 0)
+        .await
+        .unwrap()
+        .unwrap();
+    let category = repository
+        .create_category(user_id, "Bills", crate_kind("expense"), "#123456", None)
+        .await
+        .unwrap()
+        .unwrap();
+    let due = chrono::Utc::now().date_naive() - chrono::Days::new(1);
+    let rule = repository
+        .create_recurring_transaction(
+            user_id,
+            &TransactionDraft {
+                account_id: account.id,
+                category_id: Some(category.id),
+                kind: TransactionKind::Expense,
+                amount_minor: 10_000,
+                budget_amount_minor: Some(10_800),
+                budget_exchange_rate_scaled: Some(108_000_000),
+                occurred_on: due,
+                note: "Foreign recurring bill".into(),
+                transfer_account_id: None,
+            },
+            RecurrenceFrequency::Monthly,
+        )
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(rule.draft.budget_exchange_rate_scaled, Some(108_000_000));
+    let Some(Some(transaction)) = repository
+        .process_recurring_transaction(user_id, rule.id, false)
+        .await
+        .unwrap()
+    else {
+        panic!("due recurring transaction should be recorded");
+    };
+    assert_eq!(transaction.amount_minor, 10_000);
+    assert_eq!(transaction.currency.code(), "USD");
+    assert_eq!(transaction.budget_amount_minor, Some(10_800));
 }
 
 fn crate_kind(kind: &str) -> boilerplate_budgets::domain::finance::CategoryKind {

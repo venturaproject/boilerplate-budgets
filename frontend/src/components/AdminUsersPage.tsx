@@ -2,7 +2,7 @@ import { Check, CircleCheck, CircleX, EllipsisVertical, Eye, Pencil, Plus, Power
 import { getCoreRowModel, getPaginationRowModel, getSortedRowModel, useReactTable, type ColumnDef, type SortingState } from "@tanstack/react-table";
 import { useEffect, useMemo, useState, type FormEvent, type SyntheticEvent } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { ACCOUNT_ROLE, type AccessPermission, type AccessRole, type Account, type UserCreateInput } from "../types";
+import { ACCOUNT_ROLE, type AccessPermission, type AccessRole, type Account, type UserActivityEvent, type UserCreateInput } from "../types";
 import { useI18n, type MessageKey } from "../i18n";
 import { authApi } from "../services/auth-api";
 import { DataTable } from "./DataTable";
@@ -43,6 +43,7 @@ interface AdminUsersPageProps {
 export function AdminUsersPage(props: AdminUsersPageProps) {
   const { userId } = useParams<{ userId: string }>();
   const { language, t } = useI18n();
+  const locale = language === "es" ? "es-ES" : "en-US";
   const [status, setStatus] = useState<"all" | "active" | "inactive">("all");
   const [sorting, setSorting] = useState<SortingState>([]);
   const [editName, setEditName] = useState("");
@@ -59,7 +60,6 @@ export function AdminUsersPage(props: AdminUsersPageProps) {
   const rows = useMemo(() => props.users.filter((user) =>
     status === "all" || user.active === (status === "active"),
   ), [props.users, status]);
-  const locale = language === "es" ? "es-ES" : "en-US";
   const activeCount = props.allUsers.filter((user) => user.active).length;
   const columns = useMemo<ColumnDef<Account>[]>(() => [
     {
@@ -562,9 +562,28 @@ function PermissionsPanel() {
 
 function UserDetailPanel({ user, canManage, canAssignRoles, onBack, onEdit }: { user: Account; canManage: boolean; canAssignRoles: boolean; onBack: () => void; onEdit: () => void }) {
   const { language, t } = useI18n();
+  const locale = language === "es" ? "es-ES" : "en-US";
   const queryClient = useQueryClient();
   const rolesQuery = useQuery({ queryKey: ["access-roles"], queryFn: authApi.roles });
   const userRolesQuery = useQuery({ queryKey: ["user-roles", user.id], queryFn: () => authApi.userRoles(user.id) });
+  const [detailTab, setDetailTab] = useState<"profile" | "activity">("profile");
+  const [activityPage, setActivityPage] = useState(1);
+  const activityQuery = useQuery({
+    queryKey: ["user-activity", user.id, activityPage],
+    queryFn: () => authApi.userActivity(user.id, activityPage),
+    enabled: detailTab === "activity",
+  });
+  const activityColumns = useMemo<ColumnDef<UserActivityEvent>[]>(() => [
+    { accessorKey: "created_at", header: t("activityDate"), cell: ({ row }) => new Intl.DateTimeFormat(locale, { dateStyle: "medium", timeStyle: "short" }).format(new Date(row.original.created_at)) },
+    { accessorKey: "event_type", header: t("activityEvent"), cell: ({ row }) => <Badge variant={activityEventVariant(row.original.event_type)}>{t(activityEventLabel(row.original.event_type))}</Badge> },
+    { id: "actor", header: t("activityActor"), accessorFn: (event) => event.actor_display_name || event.actor_email || t("systemActor") },
+    { id: "details", header: t("activityDetails"), cell: ({ row }) => activityDetails(row.original, t) },
+  ], [locale, t]);
+  const activityTable = useReactTable({
+    data: activityQuery.data?.items ?? [],
+    columns: activityColumns,
+    getCoreRowModel: getCoreRowModel(),
+  });
   const [selectedRoleIds, setSelectedRoleIds] = useState<string[]>([]);
   const [error, setError] = useState("");
   useEffect(() => {
@@ -582,7 +601,6 @@ function UserDetailPanel({ user, canManage, canAssignRoles, onBack, onEdit }: { 
     },
     onError: () => setError(t("userRolesSaveError")),
   });
-  const locale = language === "es" ? "es-ES" : "en-US";
   return (
     <section className="mx-auto grid w-full max-w-4xl gap-5">
       <header className="bo-page-heading">
@@ -592,6 +610,17 @@ function UserDetailPanel({ user, canManage, canAssignRoles, onBack, onEdit }: { 
           {canManage && <Button type="button" onClick={onEdit}><Pencil />{t("edit")}</Button>}
         </div>
       </header>
+      <div className="bo-tabs" role="tablist" aria-label={t("userDetailTabs")}>
+        {(["profile", "activity"] as const).map((tab) => <button key={tab} type="button" role="tab" aria-selected={detailTab === tab} className={detailTab === tab ? "is-active" : ""} onClick={() => setDetailTab(tab)}>{t(tab === "profile" ? "userProfile" : "audit")}</button>)}
+      </div>
+      {detailTab === "activity" ? <section className="bo-card">
+        <header className="bo-card-header"><div><h2>{t("userActivity")}</h2><p>{t("userActivityDescription")}</p></div></header>
+        {activityQuery.isError ? <p className="p-4 text-sm text-rose-700" role="alert">{t("activityLoadError")}</p> : <div className="bo-table-wrap"><DataTable table={activityTable} emptyMessage={activityQuery.isPending ? t("loading") : t("noUserActivity")} /></div>}
+        {!!activityQuery.data?.total && <div className="flex items-center justify-between px-4 pb-4 text-sm">
+          <span>{t("page")} {activityPage} {t("of")} {Math.max(1, Math.ceil(activityQuery.data.total / activityQuery.data.page_size))}</span>
+          <div className="flex gap-2"><Button type="button" variant="outline" disabled={activityPage <= 1} onClick={() => setActivityPage((page) => page - 1)}>{t("previousPage")}</Button><Button type="button" variant="outline" disabled={activityPage * activityQuery.data.page_size >= activityQuery.data.total} onClick={() => setActivityPage((page) => page + 1)}>{t("nextPage")}</Button></div>
+        </div>}
+      </section> : <>
       <Card>
         <CardHeader><CardTitle>{t("userProfile")}</CardTitle></CardHeader>
         <CardContent className="flex flex-wrap items-center gap-4">
@@ -616,8 +645,51 @@ function UserDetailPanel({ user, canManage, canAssignRoles, onBack, onEdit }: { 
           {canAssignRoles && <div className="flex justify-end"><Button type="button" disabled={save.isPending || selectedRoleIds.length === 0} onClick={() => save.mutate()}><Check />{save.isPending ? t("saving") : t("saveRoles")}</Button></div>}
         </CardContent>
       </Card>
+      </>}
     </section>
   );
+}
+
+function activityEventLabel(event: string): MessageKey {
+  const labels: Record<string, MessageKey> = {
+    user_created: "activityUserCreated", user_profile_updated: "activityProfileUpdated",
+    user_activated: "activityUserActivated", user_deactivated: "activityUserDeactivated",
+    session_started: "activitySessionStarted", session_ended: "activitySessionEnded",
+    sessions_revoked: "activitySessionsRevoked", password_changed: "activityPasswordChanged",
+    roles_changed: "activityRolesChanged", role_permissions_changed: "activityRolePermissionsChanged",
+  };
+  return labels[event] ?? "activityUnknown";
+}
+
+function activityEventVariant(event: string): "success" | "warning" | "destructive" | "outline" | "secondary" {
+  switch (event) {
+    case "session_started":
+    case "user_activated":
+    case "user_created":
+      return "success";
+    case "session_ended":
+    case "password_changed":
+      return "warning";
+    case "user_deactivated":
+    case "sessions_revoked":
+      return "destructive";
+    case "roles_changed":
+    case "role_permissions_changed":
+      return "outline";
+    case "user_profile_updated":
+    default:
+      return "secondary";
+  }
+}
+
+function activityDetails(event: UserActivityEvent, t: (key: MessageKey) => string): string {
+  if (event.event_type === "sessions_revoked" && typeof event.details.count === "number") {
+    return `${t("activityRevokedCount")}: ${event.details.count}`;
+  }
+  if (event.event_type === "user_profile_updated" && Array.isArray(event.details.changed_fields)) {
+    return (event.details.changed_fields as string[]).join(", ");
+  }
+  return "—";
 }
 
 function permissionLabelKey(permission: string): MessageKey {

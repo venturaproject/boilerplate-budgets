@@ -53,6 +53,7 @@ interface BudgetWorkspaceProps {
   onOpenMovements: () => void;
   incomeMinor: number;
   expenseMinor: number;
+  unconvertedTransactionsCount: number;
   currency: string;
   month: Date;
   onMoveMonth: (months: number) => void;
@@ -88,7 +89,7 @@ interface BudgetWorkspaceProps {
 
 const localizedCategoryNames = ["Vivienda", "Alimentación", "Transporte", "Restaurantes", "Suscripciones", "Salud", "Ocio"];
 
-export function BudgetWorkspace({ account, categories, recurringTransactions, accounts, archivedAccounts, archivedCategories, allCategories, transactionFilters, onTransactionFiltersChange, onTransactionPageChange, onOpenMovements, incomeMinor, expenseMinor, currency, month, onMoveMonth, onAddCategory, onEditCategory, onArchiveCategory, onRestoreCategory, onAddAccount, onEditAccount, onArchiveAccount, onRestoreAccount, onEditAllocation, onCopyPreviousMonthPlan, onAddTransaction, onEditTransaction, onDeleteTransaction, onExportTransactions, onExportRecurringTransactions, onImportTransactions, transactionSection, onNavigateTransactionSection, onAddRecurringTransaction, onEditRecurringTransaction, onRecordRecurringTransaction, onSkipRecurringTransaction, onToggleRecurring, recurringUpdatePending, onLogout, embedded = false, view = "all", onNavigateView }: BudgetWorkspaceProps) {
+export function BudgetWorkspace({ account, categories, recurringTransactions, accounts, archivedAccounts, archivedCategories, allCategories, transactionFilters, onTransactionFiltersChange, onTransactionPageChange, onOpenMovements, incomeMinor, expenseMinor, unconvertedTransactionsCount, currency, month, onMoveMonth, onAddCategory, onEditCategory, onArchiveCategory, onRestoreCategory, onAddAccount, onEditAccount, onArchiveAccount, onRestoreAccount, onEditAllocation, onCopyPreviousMonthPlan, onAddTransaction, onEditTransaction, onDeleteTransaction, onExportTransactions, onExportRecurringTransactions, onImportTransactions, transactionSection, onNavigateTransactionSection, onAddRecurringTransaction, onEditRecurringTransaction, onRecordRecurringTransaction, onSkipRecurringTransaction, onToggleRecurring, recurringUpdatePending, onLogout, embedded = false, view = "all", onNavigateView }: BudgetWorkspaceProps) {
   const { language, t } = useI18n();
   const [exporting, setExporting] = useState(false);
   const [exportError, setExportError] = useState("");
@@ -129,7 +130,9 @@ export function BudgetWorkspace({ account, categories, recurringTransactions, ac
   const transactionTotalPages = movementQuery.data?.total_pages ?? 0;
   const advancedFilterCount = [transactionFilters.account_id, transactionFilters.category_id, transactionFilters.date_from, transactionFilters.date_to].filter(Boolean).length;
   const planned = categories.reduce((sum, item) => sum + item.planned_minor, 0);
+  const carryoverTotal = categories.reduce((sum, item) => sum + item.carryover_minor, 0);
   const spent = categories.reduce((sum, item) => sum + item.spent_minor, 0);
+  const availableTotal = categories.reduce((sum, item) => sum + item.carryover_minor + item.planned_minor - item.spent_minor, 0);
   const unassigned = incomeMinor - planned;
   const unassignedPercent = incomeMinor > 0 ? Math.max(0, Math.min(100, unassigned / incomeMinor * 100)) : 0;
   const moneyFormatter = useMemo(() => new Intl.NumberFormat(locale, { style: "currency", currency }), [currency, locale]);
@@ -150,6 +153,7 @@ export function BudgetWorkspace({ account, categories, recurringTransactions, ac
     transactionFilters.kind,
     transactionFilters.account_id,
     transactionFilters.category_id,
+    transactionFilters.unclassified,
     transactionFilters.date_from,
     transactionFilters.date_to,
   ]);
@@ -176,7 +180,11 @@ export function BudgetWorkspace({ account, categories, recurringTransactions, ac
       cell: ({ row }) => (
         <div className="grid gap-1">
           <span className="break-words font-medium text-zinc-900">{row.original.note || row.original.category_name || (row.original.kind === "income" ? t("incomeType") : row.original.kind === "expense" ? t("expenseType") : t("transferType"))}</span>
-          <span className="text-xs text-zinc-500">{row.original.category_name ?? (row.original.kind === "income" ? t("incomeType") : row.original.kind === "expense" ? t("expenseType") : t("transferType"))}</span>
+          {row.original.category_name
+            ? <span className="text-xs text-zinc-500">{row.original.category_name}</span>
+            : row.original.suggested_category_name
+              ? <Badge variant="outline">{t("suggestion")}: {row.original.suggested_category_name}</Badge>
+              : <span className="text-xs text-zinc-500">{transactionFilters.unclassified ? t("unclassified") : row.original.kind === "income" ? t("incomeType") : row.original.kind === "expense" ? t("expenseType") : t("transferType")}</span>}
           <span className="text-xs text-zinc-500 md:hidden">{row.original.account_name}{row.original.transfer_account_name ? ` → ${row.original.transfer_account_name}` : ""}</span>
           <span className="grid gap-1 text-xs text-zinc-500 sm:hidden">
             <span>{new Intl.DateTimeFormat(locale, { dateStyle: "medium" }).format(new Date(`${row.original.occurred_on}T12:00:00`))}</span>
@@ -217,6 +225,13 @@ export function BudgetWorkspace({ account, categories, recurringTransactions, ac
         <DropdownMenu>
           <DropdownMenuTrigger asChild><Button type="button" variant="ghost" size="icon" className="size-8" aria-label={`${t("actions")} · ${row.original.note || t("movements")}`}><EllipsisVertical /></Button></DropdownMenuTrigger>
           <DropdownMenuContent align="end">
+            {row.original.suggested_category_id && row.original.suggested_category_name && <DropdownMenuItem onSelect={() => onEditTransaction({
+              ...row.original,
+              category_id: row.original.suggested_category_id,
+              category_name: row.original.suggested_category_name,
+              suggested_category_id: null,
+              suggested_category_name: null,
+            })}><Pencil />{t("reviewSuggestion")}</DropdownMenuItem>}
             <DropdownMenuItem onSelect={() => onEditTransaction(row.original)}><Pencil />{t("edit")}</DropdownMenuItem>
             <DropdownMenuSeparator />
             <DropdownMenuItem className="text-rose-700 focus:bg-rose-50 focus:text-rose-700" onSelect={() => onDeleteTransaction(row.original)}><Trash2 />{t("delete")}</DropdownMenuItem>
@@ -368,22 +383,24 @@ export function BudgetWorkspace({ account, categories, recurringTransactions, ac
             onSelectMonth={(selectedMonth) => onMoveMonth((selectedMonth.getFullYear() - month.getFullYear()) * 12 + selectedMonth.getMonth() - month.getMonth())}
             onCurrentMonth={resetMonth}
           />}
+          {!embedded && unconvertedTransactionsCount > 0 && (view === "budgets" || view === "all") && <div role="status" className="mb-4 rounded-lg border border-amber-300 bg-amber-50 px-4 py-3 text-sm text-amber-950">{t("historicalTransactionsNeedConversion").replace("{count}", String(unconvertedTransactionsCount))}</div>}
           <section className="summary-grid" hidden={view !== "budgets" && view !== "all"}>
             <article className="summary-card"><div className="card-top"><span>{t("incomePlanned")}</span><span className="metric-icon green"><ArrowDownLeft size={17} /></span></div><strong>{formatMoney(incomeMinor)}</strong><small className="muted">{t("incomeDescription")}</small><div className="mini-track"><i className="track-green" style={{ width: "100%" }} /></div><div className="balance-note">{t("incomeRecordedNote")} <span>↗</span></div></article>
-          <article className="summary-card"><div className="card-top"><span>{t("expensesPlanned")}</span><span className="metric-icon orange"><ArrowUpRight size={17} /></span></div><strong>{formatMoney(planned)}</strong><small className="muted">{formatMoney(spent)} {t("spent")} · {formatMoney(planned - spent)} {t("available")}</small><div className="mini-track"><i className="track-orange" style={{ width: `${Math.min(100, planned ? spent / planned * 100 : 0)}%` }} /></div><div className="balance-note" style={spent > planned ? { color: "#be123c" } : undefined}>{t(spent > planned ? "overBudget" : "allUnderControl")} <span>↗</span></div></article>
+           <article className="summary-card"><div className="card-top"><span>{t("expensesPlanned")}</span><span className="metric-icon orange"><ArrowUpRight size={17} /></span></div><strong>{formatMoney(planned + carryoverTotal)}</strong><small className="muted">{formatMoney(spent)} {t("spent")} · {formatMoney(availableTotal)} {t("available")}</small><div className="mini-track"><i className="track-orange" style={{ width: `${Math.min(100, planned + carryoverTotal > 0 ? spent / (planned + carryoverTotal) * 100 : 0)}%` }} /></div><div className="balance-note" style={availableTotal < 0 ? { color: "#be123c" } : undefined}>{t(availableTotal < 0 ? "overBudget" : "allUnderControl")} <span>↗</span></div></article>
             <article className="summary-card balance-card"><div className="card-top"><span>{t("unassigned")}</span><span className="metric-icon purple"><Wallet size={17} /></span></div><strong>{formatMoney(unassigned)}</strong><small className="muted">{t("incomeMinusBudget")}</small><div className="mini-track"><i style={{ width: `${unassignedPercent}%`, backgroundColor: "#8b7cf6" }} /></div><div className="balance-note" style={unassigned < 0 ? { color: "#be123c" } : undefined}>{t(unassigned < 0 ? "budgetExceedsIncome" : "allUnderControl")} <span>↗</span></div></article>
         </section>
             <section className="budget-card" hidden={view !== "budgets" && view !== "all"}>
            <div className="section-heading"><div><h2>{t("monthPlan")}</h2><p>{t("allocateIncome")}</p></div><div className="budget-card-actions"><Button type="button" variant="outline" size="sm" className="copy-plan-trigger" aria-label={t("copyPreviousPlan")} title={t("copyPreviousPlan")} onClick={() => { setCopyPlanError(""); setCopyPlanOpen(true); }}><Copy />{t("copyPreviousPlan")}</Button><button className="primary-button monthly-plan-transactions" onClick={onAddTransaction}><Plus size={16} /> {t("movements")}</button></div></div>
           <div className="table-head"><span>{t("category")}</span><span>{t("planned")}</span><span>{t("spentColumn")}</span><span>{t("availableColumn")}</span><span /></div>
-          <div className="category-list">{categories.map(({ category, planned_minor, spent_minor }) => {
-            const remaining = planned_minor - spent_minor;
-            const progress = planned_minor ? Math.min(100, spent_minor / planned_minor * 100) : 0;
-            const label = localizedCategoryNames.includes(category.name) ? t(category.name as MessageKey) : category.name;
-            return <div className={`category-row${category.archived ? " archived-category-row" : ""}`} key={category.id}><div className="category-name"><span className="category-dot" style={{ background: category.color }} /><b>{label}</b>{category.archived && <Badge variant="muted" className="archived-category-badge"><Archive size={11} aria-hidden="true" />{t("archived")}</Badge>}</div><button className="planned-value" disabled={category.archived} onClick={() => onEditAllocation(category.id, planned_minor)}>{formatMoney(planned_minor)}</button><div className="spent-value">{formatMoney(spent_minor)}<div className="progress-track"><i style={{ width: `${progress}%`, background: category.color }} /></div></div><div className={remaining < 0 ? "remaining over" : "remaining"}>{formatMoney(remaining)}</div><span /></div>;
+           <div className="category-list">{categories.map(({ category, carryover_minor, planned_minor, spent_minor }) => {
+             const envelope = carryover_minor + planned_minor;
+             const remaining = envelope - spent_minor;
+             const progress = envelope > 0 ? Math.min(100, spent_minor / envelope * 100) : 0;
+             const label = localizedCategoryNames.includes(category.name) ? t(category.name as MessageKey) : category.name;
+             return <div className={`category-row${category.archived ? " archived-category-row" : ""}`} key={category.id}><div className="category-name"><span className="category-dot" style={{ background: category.color }} /><b>{label}</b>{category.archived && <Badge variant="muted" className="archived-category-badge"><Archive size={11} aria-hidden="true" />{t("archived")}</Badge>}</div><button className="planned-value" disabled={category.archived} onClick={() => onEditAllocation(category.id, planned_minor)}><span>{formatMoney(planned_minor)}</span>{carryover_minor !== 0 && <small className="block text-[10px] font-normal text-zinc-500">{t("carriedForward")}: {formatMoney(carryover_minor)}</small>}</button><div className="spent-value">{formatMoney(spent_minor)}<div className="progress-track"><i style={{ width: `${progress}%`, background: category.color }} /></div></div><div className={remaining < 0 ? "remaining over" : "remaining"}>{formatMoney(remaining)}</div><span /></div>;
           })}</div>
            <button className="add-row" onClick={onAddCategory}><Plus size={16} /> {t("addCategory")}</button>
-            <div className="table-footer"><span>{t("totalExpenses")}</span><b>{formatMoney(planned)}</b><b>{formatMoney(spent)}</b><b className="remaining">{formatMoney(planned - spent)}</b><span /></div>
+            <div className="table-footer"><span>{t("totalExpenses")}</span><b>{formatMoney(planned)}</b><b>{formatMoney(spent)}</b><b className="remaining">{formatMoney(availableTotal)}</b><span /></div>
          </section>
            {!embedded && (view === "budgets" || view === "all") && <Suspense fallback={<div className="mt-5 h-72 animate-pulse rounded-xl border border-zinc-200 bg-white" />}><DeferredFinancialSummary accountId={account.id} month={month} currency={currency} incomeMinor={incomeMinor} expenseMinor={expenseMinor} categories={categories} onSelectCategory={(categoryId) => {
            onTransactionFiltersChange({ category_id: categoryId });
@@ -430,10 +447,15 @@ export function BudgetWorkspace({ account, categories, recurringTransactions, ac
            <Card id="transaction-history" className="mt-5" hidden={(view !== "movements" && view !== "all") || (view === "movements" && transactionSection !== "transactions")}>
             <CardHeader className="flex flex-col gap-4 border-b border-zinc-200 pb-5 sm:flex-row sm:items-center sm:justify-between">
               <div>
-                <CardTitle className="text-base">{t("movements")}</CardTitle>
-                <CardDescription className="mt-1">{monthLabel} · {movementQuery.isPending ? t("loadingMovements") : `${transactionTotal} ${t("results")}`}</CardDescription>
+                 <CardTitle className="text-base">{transactionFilters.unclassified ? t("unclassifiedInbox") : t("movements")}</CardTitle>
+                 <CardDescription className="mt-1">{monthLabel} · {movementQuery.isPending ? t("loadingMovements") : `${transactionTotal} ${t("results")}`}{transactionFilters.unclassified && <> · {t("classificationSuggestionsExplanation")}</>}</CardDescription>
               </div>
               <div className="flex flex-wrap items-center gap-2">
+                <Button type="button" variant={transactionFilters.unclassified ? "default" : "outline"} onClick={() => onTransactionFiltersChange({
+                  unclassified: !transactionFilters.unclassified,
+                  category_id: "",
+                  kind: "",
+                })}>{t("unclassifiedInbox")}{transactionFilters.unclassified && transactionTotal > 0 && <Badge variant="secondary">{transactionTotal}</Badge>}</Button>
                 <Button type="button" variant="outline" onClick={onImportTransactions}>{t("importCsv")}</Button>
                 <Button type="button" onClick={onAddTransaction}><Plus />{t("addMovement")}</Button>
               </div>

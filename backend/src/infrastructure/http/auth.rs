@@ -171,6 +171,48 @@ pub(super) async fn get_user_roles(
     ))
 }
 
+#[derive(Deserialize)]
+pub(super) struct UserActivityQuery {
+    page: Option<u32>,
+    page_size: Option<u32>,
+}
+
+pub(super) async fn get_user_activity(
+    State(state): State<HttpState>,
+    headers: HeaderMap,
+    Path(id): Path<Uuid>,
+    Query(query): Query<UserActivityQuery>,
+) -> Result<Json<UserActivityPageResponse>, ApiError> {
+    let actor = authenticated_account(&state, &headers).await?;
+    let page = state
+        .auth
+        .list_user_activity(
+            &actor,
+            id,
+            query.page.unwrap_or(1),
+            query.page_size.unwrap_or(20),
+        )
+        .await
+        .map_err(ApiError)?;
+    Ok(Json(UserActivityPageResponse {
+        items: page
+            .items
+            .into_iter()
+            .map(|event| UserActivityEventResponse {
+                id: event.id,
+                event_type: event.event_type,
+                actor_display_name: event.actor_display_name,
+                actor_email: event.actor_email,
+                details: event.details,
+                created_at: event.created_at,
+            })
+            .collect(),
+        total: page.total,
+        page: page.page,
+        page_size: page.page_size,
+    }))
+}
+
 pub(super) async fn set_user_roles(
     State(state): State<HttpState>,
     headers: HeaderMap,

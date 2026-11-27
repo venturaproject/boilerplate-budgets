@@ -98,6 +98,7 @@ export const financeApi = {
     if (filters.kind) params.set("kind", filters.kind);
     if (filters.account_id) params.set("account_id", filters.account_id);
     if (filters.category_id) params.set("category_id", filters.category_id);
+    if (filters.unclassified) params.set("unclassified", "true");
     if (filters.date_from) params.set("date_from", filters.date_from);
     if (filters.date_to) params.set("date_to", filters.date_to);
     return request<TransactionPage>(`/finance/transactions?${params}`, { signal });
@@ -112,6 +113,7 @@ export const financeApi = {
     category_id: string | null;
     kind: "income" | "expense" | "transfer";
     amount_minor: number;
+    budget_exchange_rate_scaled: number | null;
     occurred_on: string;
     note: string;
     transfer_account_id: string | null;
@@ -121,6 +123,7 @@ export const financeApi = {
     category_id: string | null;
     kind: "income" | "expense" | "transfer";
     amount_minor: number;
+    budget_exchange_rate_scaled: number | null;
     occurred_on: string;
     note: string;
     transfer_account_id: string | null;
@@ -142,6 +145,7 @@ export const financeApi = {
     category_id: string | null;
     kind: "income" | "expense" | "transfer";
     amount_minor: number;
+    budget_exchange_rate_scaled: number | null;
     occurred_on: string;
     note: string;
     transfer_account_id: string | null;
@@ -155,6 +159,7 @@ export const financeApi = {
     category_id: string | null;
     kind: "income" | "expense" | "transfer";
     amount_minor: number;
+    budget_exchange_rate_scaled: number | null;
     occurred_on: string;
     note: string;
     transfer_account_id: string | null;

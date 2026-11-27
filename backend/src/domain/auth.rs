@@ -1,5 +1,6 @@
 use async_trait::async_trait;
 use chrono::{DateTime, Utc};
+use serde_json::Value;
 use uuid::Uuid;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -64,6 +65,24 @@ pub struct AccessPermission {
     pub group_name: String,
 }
 
+#[derive(Clone, Debug)]
+pub struct UserActivityEvent {
+    pub id: Uuid,
+    pub event_type: String,
+    pub actor_display_name: Option<String>,
+    pub actor_email: Option<String>,
+    pub details: Value,
+    pub created_at: DateTime<Utc>,
+}
+
+#[derive(Clone, Debug)]
+pub struct UserActivityPage {
+    pub items: Vec<UserActivityEvent>,
+    pub total: i64,
+    pub page: u32,
+    pub page_size: u32,
+}
+
 #[async_trait]
 pub trait AuthRepository: Send + Sync {
     async fn find_by_email(&self, email: &str) -> anyhow::Result<Option<CredentialAccount>>;
@@ -75,6 +94,12 @@ pub trait AuthRepository: Send + Sync {
         expires_at: DateTime<Utc>,
     ) -> anyhow::Result<()>;
     async fn delete_session(&self, token_hash: &str) -> anyhow::Result<()>;
+    async fn list_user_activity(
+        &self,
+        user_id: Uuid,
+        page: u32,
+        page_size: u32,
+    ) -> anyhow::Result<Option<UserActivityPage>>;
     async fn list_accounts(&self) -> anyhow::Result<Vec<Account>>;
     async fn create_account(
         &self,
@@ -82,15 +107,16 @@ pub trait AuthRepository: Send + Sync {
         display_name: &str,
         password_hash: &str,
         role: Role,
+        actor_id: Option<Uuid>,
     ) -> Result<Account, CreateAccountError>;
     async fn update_account(
         &self,
         id: Uuid,
         email: &str,
         display_name: &str,
+        actor_id: Uuid,
     ) -> Result<Option<Account>, UpdateAccountError>;
-    async fn set_active(&self, id: Uuid, active: bool) -> anyhow::Result<bool>;
-    async fn delete_user_sessions(&self, id: Uuid) -> anyhow::Result<()>;
+    async fn set_active(&self, id: Uuid, active: bool, actor_id: Uuid) -> anyhow::Result<bool>;
     async fn change_password_hash(&self, id: Uuid, password_hash: &str) -> anyhow::Result<bool>;
     async fn save_avatar(&self, id: Uuid, content_type: &str, data: &[u8]) -> anyhow::Result<bool>;
     async fn get_avatar(&self, id: Uuid) -> anyhow::Result<Option<(String, Vec<u8>)>>;
@@ -108,8 +134,14 @@ pub trait AuthRepository: Send + Sync {
         id: Uuid,
         description: &str,
         permissions: &[String],
+        actor_id: Uuid,
     ) -> anyhow::Result<Option<AccessRole>>;
     async fn delete_access_role(&self, id: Uuid) -> anyhow::Result<bool>;
     async fn get_user_roles(&self, user_id: Uuid) -> anyhow::Result<Vec<AccessRole>>;
-    async fn set_user_roles(&self, user_id: Uuid, role_ids: &[Uuid]) -> anyhow::Result<bool>;
+    async fn set_user_roles(
+        &self,
+        user_id: Uuid,
+        role_ids: &[Uuid],
+        actor_id: Uuid,
+    ) -> anyhow::Result<bool>;
 }
