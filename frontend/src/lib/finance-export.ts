@@ -35,7 +35,7 @@ export async function exportTransactionsXlsx(
   const XLSX = await import("@e965/xlsx");
   const headers = [
     t("excelDate"), t("excelType"), t("excelAccount"), t("excelCategory"),
-    t("excelAmount"), t("excelCurrency"), t("excelDestination"), t("excelNote"),
+    t("excelAmount"), t("excelCurrency"), t("excelDestination"), t("excelNote"), t("transactionTags"),
   ];
   const sheet = XLSX.utils.aoa_to_sheet([
     headers,
@@ -48,16 +48,17 @@ export async function exportTransactionsXlsx(
       item.currency,
       item.transfer_account_name ?? "",
       item.note,
+      (item.tags ?? []).join(", "),
     ]),
   ]);
   for (let row = 2; row <= exportRows.length + 1; row += 1) {
     const amountCell = sheet[`E${row}`];
     if (amountCell) amountCell.z = "#,##0.00;[Red]-#,##0.00";
   }
-  sheet["!autofilter"] = { ref: `A1:H${exportRows.length + 1}` };
+  sheet["!autofilter"] = { ref: `A1:I${exportRows.length + 1}` };
   sheet["!cols"] = [
     { wch: 14 }, { wch: 17 }, { wch: 22 }, { wch: 22 },
-    { wch: 16 }, { wch: 12 }, { wch: 22 }, { wch: 36 },
+    { wch: 16 }, { wch: 12 }, { wch: 22 }, { wch: 36 }, { wch: 28 },
   ];
   const workbook = XLSX.utils.book_new();
   XLSX.utils.book_append_sheet(workbook, sheet, t("excelSheetName"));

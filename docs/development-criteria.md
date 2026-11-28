@@ -68,7 +68,7 @@ main (composition root)
 | --- | --- |
 | Backend | Layered DDD: `domain/`, `application/`, `infrastructure/`; Axum, SQLx, PostgreSQL |
 | Authentication and workspaces | Sessions, roles, membership isolation, and persistence implemented |
-| Finance | API/UI for accounts, categories, allocations, transactions, filters, pagination, and period/account/category reports |
+| Finance | API/UI for accounts, categories, allocations, multi-month plan comparison, integer-minor-unit debt scenarios, tagged/reconciled transactions, configurable budget/account alerts, cash-flow forecasts, filters, pagination, period/account/category reports, and reviewable classification rules |
 | Import/export | CSV review and duplicate detection; XLSX export with filters and bulk recurring-rule export |
 | Recurring transactions | Persisted; separate list/edit routes, filters, pause/resume, confirmation before recording, and atomic occurrence processing |
 | Notifications | PostgreSQL persistence; entity triggers and allocation use case write recipient inbox entries in the source transaction |

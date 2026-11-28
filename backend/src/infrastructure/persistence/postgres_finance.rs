@@ -5,10 +5,11 @@ use uuid::Uuid;
 use crate::domain::{
     budget::{Currency, TransactionKind},
     finance::{
-        AccountReportLine, BudgetCategory, BudgetCurrencyContext, BudgetPlanLine, CategoryKind,
-        CategoryReportLine, FinanceRepository, FinancialAccount, FinancialReport,
-        FinancialReportFilters, FinancialTransaction, ImportTransactionOutcome, MonthOverview,
-        MonthlyReportLine, RecurrenceFrequency, RecurringTransaction, SavingsGoal,
+        AccountBalanceThreshold, AccountReportLine, BudgetCategory, BudgetCurrencyContext,
+        BudgetPlanLine, CategoryKind, CategoryReportLine, Debt, DebtDraft, FinanceRepository,
+        FinancialAccount, FinancialAlertSettings, FinancialReport, FinancialReportFilters,
+        FinancialTransaction, ImportTransactionOutcome, MonthOverview, MonthlyReportLine,
+        RecurrenceFrequency, RecurringTransaction, SavingsGoal, TransactionClassificationRule,
         TransactionCreation, TransactionDraft, TransactionFilters, TransactionPage,
         TransactionSortField, Workspace,
     },
@@ -21,6 +22,94 @@ pub struct PostgresFinanceRepository {
 impl PostgresFinanceRepository {
     pub fn new(pool: PgPool) -> Self {
         Self { pool }
+    }
+
+    async fn lock_transaction_signature(
+        tx: &mut sqlx::Transaction<'_, Postgres>,
+        workspace_id: Uuid,
+        draft: &TransactionDraft,
+    ) -> anyhow::Result<()> {
+        sqlx::query(
+            "SELECT pg_advisory_xact_lock(hashtextextended(jsonb_build_array($1::uuid,$2::date,$3::text,$4::uuid,$5::uuid,$6::uuid,$7::bigint,lower(btrim($8)))::text,0))",
+        )
+        .bind(workspace_id)
+        .bind(draft.occurred_on)
+        .bind(transaction_kind_str(draft.kind))
+        .bind(draft.account_id)
+        .bind(draft.category_id)
+        .bind(draft.transfer_account_id)
+        .bind(draft.amount_minor)
+        .bind(&draft.note)
+        .execute(&mut **tx)
+        .await?;
+        Ok(())
+    }
+
+    async fn replace_transaction_tags(
+        tx: &mut sqlx::Transaction<'_, Postgres>,
+        workspace_id: Uuid,
+        transaction_id: Uuid,
+        tags: &[String],
+    ) -> anyhow::Result<()> {
+        sqlx::query(
+            "DELETE FROM transaction_tag_assignments WHERE workspace_id=$1 AND transaction_id=$2",
+        )
+        .bind(workspace_id)
+        .bind(transaction_id)
+        .execute(&mut **tx)
+        .await?;
+        for name in tags {
+            let name = name.trim();
+            let tag_id = sqlx::query_scalar::<_, Uuid>(
+                "INSERT INTO transaction_tags(workspace_id,name) VALUES($1,$2) ON CONFLICT (workspace_id,(lower(btrim(name)))) DO UPDATE SET name=transaction_tags.name RETURNING id",
+            )
+            .bind(workspace_id)
+            .bind(name)
+            .fetch_one(&mut **tx)
+            .await?;
+            sqlx::query(
+                "INSERT INTO transaction_tag_assignments(workspace_id,transaction_id,tag_id) VALUES($1,$2,$3) ON CONFLICT DO NOTHING",
+            )
+            .bind(workspace_id)
+            .bind(transaction_id)
+            .bind(tag_id)
+            .execute(&mut **tx)
+            .await?;
+        }
+        sqlx::query(
+            "DELETE FROM transaction_tags tag WHERE tag.workspace_id=$1 AND NOT EXISTS(SELECT 1 FROM transaction_tag_assignments a WHERE a.workspace_id=tag.workspace_id AND a.tag_id=tag.id)",
+        )
+        .bind(workspace_id)
+        .execute(&mut **tx)
+        .await?;
+        Ok(())
+    }
+
+    async fn load_transaction_tags(
+        &self,
+        transactions: &mut [FinancialTransaction],
+    ) -> anyhow::Result<()> {
+        if transactions.is_empty() {
+            return Ok(());
+        }
+        let transaction_ids = transactions.iter().map(|item| item.id).collect::<Vec<_>>();
+        let rows = sqlx::query(
+            "SELECT a.transaction_id,t.name FROM transaction_tag_assignments a JOIN transaction_tags t ON t.id=a.tag_id AND t.workspace_id=a.workspace_id WHERE a.transaction_id=ANY($1) ORDER BY lower(t.name)",
+        )
+        .bind(transaction_ids)
+        .fetch_all(&self.pool)
+        .await?;
+        let mut by_transaction = std::collections::HashMap::<Uuid, Vec<String>>::new();
+        for row in rows {
+            by_transaction
+                .entry(row.try_get("transaction_id")?)
+                .or_default()
+                .push(row.try_get("name")?);
+        }
+        for item in transactions {
+            item.tags = by_transaction.remove(&item.id).unwrap_or_default();
+        }
+        Ok(())
     }
 }
 
@@ -132,19 +221,7 @@ impl PostgresFinanceRepository {
             }
         }
         let kind = transaction_kind_str(draft.kind);
-        sqlx::query(
-            "SELECT pg_advisory_xact_lock(hashtextextended(jsonb_build_array($1::uuid,$2::date,$3::text,$4::uuid,$5::uuid,$6::uuid,$7::bigint,lower(btrim($8)))::text,0))",
-        )
-            .bind(workspace_id)
-            .bind(draft.occurred_on)
-            .bind(kind)
-            .bind(draft.account_id)
-            .bind(draft.category_id)
-            .bind(draft.transfer_account_id)
-            .bind(draft.amount_minor)
-            .bind(&draft.note)
-            .execute(&mut *tx)
-            .await?;
+        Self::lock_transaction_signature(&mut tx, workspace_id, draft).await?;
         if let Some((key, request_hash)) = idempotency {
             let duplicate: bool = sqlx::query_scalar(
                 "SELECT EXISTS(SELECT 1 FROM transactions WHERE workspace_id=$1 AND occurred_on=$2 AND kind=$3 AND account_id=$4 AND category_id IS NOT DISTINCT FROM $5 AND transfer_account_id IS NOT DISTINCT FROM $6 AND amount_minor=$7 AND lower(btrim(note))=lower(btrim($8)))",
@@ -189,6 +266,7 @@ impl PostgresFinanceRepository {
         .fetch_one(&mut *tx)
         .await?;
         let id: Uuid = row.try_get("id")?;
+        Self::replace_transaction_tags(&mut tx, workspace_id, id, &draft.tags).await?;
         if let Some((key, request_hash)) = idempotency {
             sqlx::query(
                 "INSERT INTO transaction_import_idempotency(workspace_id,idempotency_key,request_hash,result_status) VALUES($1,$2,$3,'imported')",
@@ -205,7 +283,18 @@ impl PostgresFinanceRepository {
         .bind(id)
         .fetch_one(&mut *tx)
         .await?;
-        let created = transaction_from_row(&row)?;
+        let mut created = transaction_from_row(&row)?;
+        let tag_rows = sqlx::query(
+            "SELECT name FROM transaction_tag_assignments a JOIN transaction_tags t ON t.id=a.tag_id AND t.workspace_id=a.workspace_id WHERE a.workspace_id=$2 AND a.transaction_id=$1 ORDER BY lower(t.name)",
+        )
+        .bind(id)
+        .bind(workspace_id)
+        .fetch_all(&mut *tx)
+        .await?;
+        created.tags = tag_rows
+            .iter()
+            .map(|row| row.try_get("name"))
+            .collect::<Result<Vec<String>, _>>()?;
         tx.commit().await?;
         Ok(TransactionCreation::Created(Box::new(created)))
     }
@@ -467,6 +556,82 @@ impl FinanceRepository for PostgresFinanceRepository {
         .execute(&self.pool)
         .await?;
         Ok(result.rows_affected() == 1)
+    }
+
+    async fn financial_alert_settings(
+        &self,
+        user_id: Uuid,
+    ) -> anyhow::Result<FinancialAlertSettings> {
+        let Some(workspace) = self.workspace_for_user(user_id).await? else {
+            return Ok(FinancialAlertSettings {
+                budget_warning_percent: 80,
+                account_balance_thresholds: Vec::new(),
+            });
+        };
+        let budget_warning_percent = sqlx::query_scalar::<_, i16>(
+            "SELECT budget_warning_percent FROM financial_alert_settings WHERE workspace_id=$1",
+        )
+        .bind(workspace.id)
+        .fetch_optional(&self.pool)
+        .await?
+        .unwrap_or(80) as u8;
+        let rows = sqlx::query(
+            "SELECT account_id,threshold_minor FROM account_balance_alert_thresholds WHERE workspace_id=$1 ORDER BY account_id",
+        )
+        .bind(workspace.id)
+        .fetch_all(&self.pool)
+        .await?;
+        let account_balance_thresholds = rows
+            .into_iter()
+            .map(|row| {
+                Ok(AccountBalanceThreshold {
+                    account_id: row.try_get("account_id")?,
+                    threshold_minor: row.try_get("threshold_minor")?,
+                })
+            })
+            .collect::<anyhow::Result<Vec<_>>>()?;
+        Ok(FinancialAlertSettings {
+            budget_warning_percent,
+            account_balance_thresholds,
+        })
+    }
+
+    async fn save_financial_alert_settings(
+        &self,
+        user_id: Uuid,
+        settings: &FinancialAlertSettings,
+    ) -> anyhow::Result<bool> {
+        let Some(workspace) = self.workspace_for_user(user_id).await? else {
+            return Ok(false);
+        };
+        let mut tx = self.pool.begin().await?;
+        sqlx::query(
+            "INSERT INTO financial_alert_settings(workspace_id,budget_warning_percent) VALUES($1,$2) ON CONFLICT(workspace_id) DO UPDATE SET budget_warning_percent=EXCLUDED.budget_warning_percent,updated_at=now()",
+        )
+        .bind(workspace.id)
+        .bind(i16::from(settings.budget_warning_percent))
+        .execute(&mut *tx)
+        .await?;
+        sqlx::query("DELETE FROM account_balance_alert_thresholds WHERE workspace_id=$1")
+            .bind(workspace.id)
+            .execute(&mut *tx)
+            .await?;
+        for threshold in &settings.account_balance_thresholds {
+            let result = sqlx::query(
+                "INSERT INTO account_balance_alert_thresholds(workspace_id,account_id,threshold_minor) SELECT $1,id,$3 FROM financial_accounts WHERE workspace_id=$1 AND id=$2 ON CONFLICT(workspace_id,account_id) DO UPDATE SET threshold_minor=EXCLUDED.threshold_minor",
+            )
+            .bind(workspace.id)
+            .bind(threshold.account_id)
+            .bind(threshold.threshold_minor)
+            .execute(&mut *tx)
+            .await?;
+            if result.rows_affected() != 1 {
+                tx.rollback().await?;
+                return Ok(false);
+            }
+        }
+        tx.commit().await?;
+        Ok(true)
     }
 
     async fn month_overview(
@@ -781,8 +946,9 @@ impl FinanceRepository for PostgresFinanceRepository {
                 }
             }
         }
+        Self::lock_transaction_signature(&mut tx, workspace_id, draft).await?;
         let result = sqlx::query(
-            "UPDATE transactions t SET account_id=$3,category_id=$4,kind=$5,amount_minor=$6,currency=$7,occurred_on=$8,note=$9,transfer_account_id=$10,budget_amount_minor=$11,budget_exchange_rate_scaled=$12 WHERE t.id=$1 AND t.workspace_id=$2",
+            "UPDATE transactions t SET account_id=$3,category_id=$4,kind=$5,amount_minor=$6,currency=$7,occurred_on=$8,note=$9,transfer_account_id=$10,budget_amount_minor=$11,budget_exchange_rate_scaled=$12,reconciled=FALSE WHERE t.id=$1 AND t.workspace_id=$2",
         )
         .bind(transaction_id)
         .bind(workspace_id)
@@ -802,8 +968,20 @@ impl FinanceRepository for PostgresFinanceRepository {
             tx.rollback().await?;
             return Ok(None);
         }
+        Self::replace_transaction_tags(&mut tx, workspace_id, transaction_id, &draft.tags).await?;
         let row = Self::transaction_row(&mut tx, transaction_id).await?;
-        let updated = transaction_from_row(&row)?;
+        let mut updated = transaction_from_row(&row)?;
+        let tag_rows = sqlx::query(
+            "SELECT name FROM transaction_tag_assignments a JOIN transaction_tags t ON t.id=a.tag_id AND t.workspace_id=a.workspace_id WHERE a.workspace_id=$2 AND a.transaction_id=$1 ORDER BY lower(t.name)",
+        )
+        .bind(transaction_id)
+        .bind(workspace_id)
+        .fetch_all(&mut *tx)
+        .await?;
+        updated.tags = tag_rows
+            .iter()
+            .map(|row| row.try_get("name"))
+            .collect::<Result<Vec<String>, _>>()?;
         tx.commit().await?;
         Ok(Some(updated))
     }
@@ -841,7 +1019,7 @@ impl FinanceRepository for PostgresFinanceRepository {
             .as_ref()
             .map(|query| format!("%{}%", query.replace('%', "\\%").replace('_', "\\_")));
         let count: i64 = sqlx::query_scalar(
-            "SELECT COUNT(*)::BIGINT FROM transactions t JOIN financial_accounts a ON a.id=t.account_id LEFT JOIN budget_categories c ON c.id=t.category_id LEFT JOIN financial_accounts d ON d.id=t.transfer_account_id WHERE t.workspace_id=$1 AND t.occurred_on >= $2 AND t.occurred_on < $3 AND ($4::text IS NULL OR t.kind=$4) AND ($5::uuid IS NULL OR t.account_id=$5 OR t.transfer_account_id=$5) AND ($6::uuid IS NULL OR t.category_id=$6) AND ($7::date IS NULL OR t.occurred_on >= $7) AND ($8::date IS NULL OR t.occurred_on <= $8) AND ($9::text IS NULL OR t.note ILIKE $9 OR c.name ILIKE $9 OR a.name ILIKE $9 OR d.name ILIKE $9) AND (NOT $10::BOOLEAN OR (t.category_id IS NULL AND t.kind IN ('income','expense')))",
+            "SELECT COUNT(*)::BIGINT FROM transactions t JOIN financial_accounts a ON a.id=t.account_id LEFT JOIN budget_categories c ON c.id=t.category_id LEFT JOIN financial_accounts d ON d.id=t.transfer_account_id WHERE t.workspace_id=$1 AND t.occurred_on >= $2 AND t.occurred_on < $3 AND ($4::text IS NULL OR t.kind=$4) AND ($5::uuid IS NULL OR t.account_id=$5 OR t.transfer_account_id=$5) AND ($6::uuid IS NULL OR t.category_id=$6) AND ($7::date IS NULL OR t.occurred_on >= $7) AND ($8::date IS NULL OR t.occurred_on <= $8) AND ($9::text IS NULL OR t.note ILIKE $9 OR c.name ILIKE $9 OR a.name ILIKE $9 OR d.name ILIKE $9) AND (NOT $10::BOOLEAN OR (t.category_id IS NULL AND t.kind IN ('income','expense'))) AND ($11::text IS NULL OR EXISTS(SELECT 1 FROM transaction_tag_assignments ta JOIN transaction_tags tag ON tag.id=ta.tag_id AND tag.workspace_id=ta.workspace_id WHERE ta.workspace_id=t.workspace_id AND ta.transaction_id=t.id AND lower(btrim(tag.name))=lower(btrim($11))))",
         )
         .bind(workspace.id)
         .bind(filters.month)
@@ -853,6 +1031,7 @@ impl FinanceRepository for PostgresFinanceRepository {
         .bind(filters.date_to)
         .bind(&search)
         .bind(filters.unclassified_only)
+        .bind(&filters.tag)
         .fetch_one(&self.pool)
         .await?;
         let offset = i64::from(filters.page - 1) * i64::from(filters.page_size);
@@ -874,7 +1053,7 @@ impl FinanceRepository for PostgresFinanceRepository {
             "t.occurred_on DESC,t.created_at DESC,t.id".to_owned()
         };
         let sql = format!(
-            "SELECT t.id,t.account_id,a.name AS account_name,t.category_id,c.name AS category_name,suggested.category_id AS suggested_category_id,suggested.category_name AS suggested_category_name,t.kind,t.amount_minor,t.currency,t.budget_amount_minor,t.budget_exchange_rate_scaled,t.occurred_on,t.note,t.transfer_account_id,d.name AS transfer_account_name FROM transactions t JOIN financial_accounts a ON a.id=t.account_id LEFT JOIN budget_categories c ON c.id=t.category_id LEFT JOIN financial_accounts d ON d.id=t.transfer_account_id LEFT JOIN LATERAL (SELECT h.category_id,candidate.name AS category_name FROM transactions h JOIN budget_categories candidate ON candidate.id=h.category_id AND candidate.archived_at IS NULL WHERE h.workspace_id=t.workspace_id AND h.kind=t.kind AND h.category_id IS NOT NULL AND t.category_id IS NULL AND t.kind IN ('income','expense') AND btrim(t.note)<>'' AND lower(btrim(h.note))=lower(btrim(t.note)) AND (SELECT COUNT(DISTINCT h2.category_id) FROM transactions h2 JOIN budget_categories c2 ON c2.id=h2.category_id AND c2.archived_at IS NULL WHERE h2.workspace_id=t.workspace_id AND h2.kind=t.kind AND lower(btrim(h2.note))=lower(btrim(t.note)))=1 ORDER BY h.occurred_on DESC,h.created_at DESC LIMIT 1) suggested ON TRUE WHERE t.workspace_id=$1 AND t.occurred_on >= $2 AND t.occurred_on < $3 AND ($4::text IS NULL OR t.kind=$4) AND ($5::uuid IS NULL OR t.account_id=$5 OR t.transfer_account_id=$5) AND ($6::uuid IS NULL OR t.category_id=$6) AND ($7::date IS NULL OR t.occurred_on >= $7) AND ($8::date IS NULL OR t.occurred_on <= $8) AND ($9::text IS NULL OR t.note ILIKE $9 OR c.name ILIKE $9 OR a.name ILIKE $9 OR d.name ILIKE $9) AND (NOT $10::BOOLEAN OR (t.category_id IS NULL AND t.kind IN ('income','expense'))) ORDER BY {order_clause} LIMIT $11 OFFSET $12"
+            "SELECT t.id,t.account_id,a.name AS account_name,t.category_id,c.name AS category_name,suggested.category_id AS suggested_category_id,suggested.category_name AS suggested_category_name,t.kind,t.amount_minor,t.currency,t.budget_amount_minor,t.budget_exchange_rate_scaled,t.occurred_on,t.note,t.transfer_account_id,d.name AS transfer_account_name FROM transactions t JOIN financial_accounts a ON a.id=t.account_id LEFT JOIN budget_categories c ON c.id=t.category_id LEFT JOIN financial_accounts d ON d.id=t.transfer_account_id LEFT JOIN LATERAL (SELECT h.category_id,candidate.name AS category_name FROM transactions h JOIN budget_categories candidate ON candidate.id=h.category_id AND candidate.archived_at IS NULL WHERE h.workspace_id=t.workspace_id AND h.kind=t.kind AND h.category_id IS NOT NULL AND t.category_id IS NULL AND t.kind IN ('income','expense') AND btrim(t.note)<>'' AND lower(btrim(h.note))=lower(btrim(t.note)) AND (SELECT COUNT(DISTINCT h2.category_id) FROM transactions h2 JOIN budget_categories c2 ON c2.id=h2.category_id AND c2.archived_at IS NULL WHERE h2.workspace_id=t.workspace_id AND h2.kind=t.kind AND lower(btrim(h2.note))=lower(btrim(t.note)))=1 ORDER BY h.occurred_on DESC,h.created_at DESC LIMIT 1) suggested ON TRUE WHERE t.workspace_id=$1 AND t.occurred_on >= $2 AND t.occurred_on < $3 AND ($4::text IS NULL OR t.kind=$4) AND ($5::uuid IS NULL OR t.account_id=$5 OR t.transfer_account_id=$5) AND ($6::uuid IS NULL OR t.category_id=$6) AND ($7::date IS NULL OR t.occurred_on >= $7) AND ($8::date IS NULL OR t.occurred_on <= $8) AND ($9::text IS NULL OR t.note ILIKE $9 OR c.name ILIKE $9 OR a.name ILIKE $9 OR d.name ILIKE $9) AND (NOT $10::BOOLEAN OR (t.category_id IS NULL AND t.kind IN ('income','expense'))) AND ($11::text IS NULL OR EXISTS(SELECT 1 FROM transaction_tag_assignments ta JOIN transaction_tags tag ON tag.id=ta.tag_id AND tag.workspace_id=ta.workspace_id WHERE ta.workspace_id=t.workspace_id AND ta.transaction_id=t.id AND lower(btrim(tag.name))=lower(btrim($11)))) ORDER BY {order_clause} LIMIT $12 OFFSET $13"
         );
         // `order_clause` is built only from closed, static enum/value allowlists above;
         // all user-provided values remain bound parameters.
@@ -889,20 +1068,207 @@ impl FinanceRepository for PostgresFinanceRepository {
             .bind(filters.date_to)
             .bind(&search)
             .bind(filters.unclassified_only)
+            .bind(&filters.tag)
             .bind(i64::from(filters.page_size))
             .bind(offset)
             .fetch_all(&self.pool)
             .await?;
-        let items = rows
+        let mut items = rows
             .iter()
             .map(transaction_from_row)
             .collect::<anyhow::Result<Vec<_>>>()?;
+        self.load_transaction_tags(&mut items).await?;
+        let transaction_ids = items.iter().map(|item| item.id).collect::<Vec<_>>();
+        if !transaction_ids.is_empty() {
+            let rows = sqlx::query(
+                "SELECT id,reconciled FROM transactions WHERE workspace_id=$1 AND id=ANY($2)",
+            )
+            .bind(workspace.id)
+            .bind(&transaction_ids)
+            .fetch_all(&self.pool)
+            .await?;
+            let statuses = rows
+                .iter()
+                .map(|row| {
+                    Ok((
+                        row.try_get::<Uuid, _>("id")?,
+                        row.try_get::<bool, _>("reconciled")?,
+                    ))
+                })
+                .collect::<anyhow::Result<std::collections::HashMap<_, _>>>()?;
+            for item in &mut items {
+                item.reconciled = statuses.get(&item.id).copied().unwrap_or(false);
+            }
+        }
+        if items.iter().any(|item| {
+            item.category_id.is_none()
+                && matches!(
+                    item.kind,
+                    TransactionKind::Income | TransactionKind::Expense
+                )
+        }) {
+            let rules = sqlx::query(
+                "SELECT r.id,r.kind,r.match_text,r.category_id,c.name AS category_name,r.enabled FROM transaction_classification_rules r JOIN budget_categories c ON c.id=r.category_id AND c.archived_at IS NULL WHERE r.workspace_id=$1 AND r.enabled ORDER BY length(btrim(r.match_text)) DESC",
+            )
+            .bind(workspace.id)
+            .fetch_all(&self.pool)
+            .await?
+            .iter()
+            .map(classification_rule_from_row)
+            .collect::<anyhow::Result<Vec<_>>>()?;
+            for item in &mut items {
+                if item.category_id.is_some()
+                    || !matches!(
+                        item.kind,
+                        TransactionKind::Income | TransactionKind::Expense
+                    )
+                {
+                    continue;
+                }
+                let note = item.note.to_lowercase();
+                let matching = rules
+                    .iter()
+                    .filter(|rule| {
+                        rule.kind == item.kind
+                            && note.contains(&rule.match_text.trim().to_lowercase())
+                    })
+                    .collect::<Vec<_>>();
+                if !matching.is_empty() {
+                    let category_ids = matching
+                        .iter()
+                        .map(|rule| rule.category_id)
+                        .collect::<std::collections::HashSet<_>>();
+                    if category_ids.len() == 1 {
+                        let rule = matching[0];
+                        item.suggested_category_id = Some(rule.category_id);
+                        item.suggested_category_name = Some(rule.category_name.clone());
+                    } else {
+                        item.suggested_category_id = None;
+                        item.suggested_category_name = None;
+                    }
+                }
+            }
+        }
         Ok(Some(TransactionPage {
             items,
             total: count,
             page: filters.page,
             page_size: filters.page_size,
         }))
+    }
+
+    async fn set_transactions_reconciled(
+        &self,
+        user_id: Uuid,
+        transaction_ids: &[Uuid],
+        reconciled: bool,
+    ) -> anyhow::Result<bool> {
+        let Some(workspace) = self.workspace_for_user(user_id).await? else {
+            return Ok(false);
+        };
+        let mut tx = self.pool.begin().await?;
+        let updated = sqlx::query_scalar::<_, Uuid>(
+            "UPDATE transactions SET reconciled=$3 WHERE workspace_id=$1 AND id=ANY($2) RETURNING id",
+        )
+        .bind(workspace.id)
+        .bind(transaction_ids)
+        .bind(reconciled)
+        .fetch_all(&mut *tx)
+        .await?;
+        if updated.len() != transaction_ids.len() {
+            tx.rollback().await?;
+            return Ok(false);
+        }
+        tx.commit().await?;
+        Ok(true)
+    }
+
+    async fn list_classification_rules(
+        &self,
+        user_id: Uuid,
+    ) -> anyhow::Result<Vec<TransactionClassificationRule>> {
+        let rows = sqlx::query(
+            "SELECT r.id,r.kind,r.match_text,r.category_id,c.name AS category_name,r.enabled FROM transaction_classification_rules r JOIN workspace_memberships m ON m.workspace_id=r.workspace_id JOIN budget_categories c ON c.id=r.category_id WHERE m.user_id=$1 ORDER BY r.enabled DESC,r.kind,lower(r.match_text),r.id",
+        )
+        .bind(user_id)
+        .fetch_all(&self.pool)
+        .await?;
+        rows.iter().map(classification_rule_from_row).collect()
+    }
+
+    async fn save_classification_rule(
+        &self,
+        user_id: Uuid,
+        rule_id: Option<Uuid>,
+        kind: TransactionKind,
+        match_text: &str,
+        category_id: Uuid,
+        enabled: bool,
+    ) -> anyhow::Result<Option<TransactionClassificationRule>> {
+        let Some(workspace) = self.workspace_for_user(user_id).await? else {
+            return Ok(None);
+        };
+        if kind == TransactionKind::Transfer {
+            return Ok(None);
+        }
+        let row = if let Some(rule_id) = rule_id {
+            sqlx::query(
+                "UPDATE transaction_classification_rules r SET kind=$3,match_text=$4,category_id=$5,enabled=$6,updated_at=now() WHERE r.id=$1 AND r.workspace_id=$2 AND EXISTS(SELECT 1 FROM budget_categories c WHERE c.id=$5 AND c.workspace_id=$2 AND c.archived_at IS NULL AND (($3='income' AND c.kind='income') OR ($3='expense' AND c.kind IN ('expense','savings')))) AND NOT EXISTS(SELECT 1 FROM transaction_classification_rules other WHERE other.workspace_id=$2 AND other.id<>r.id AND other.kind=$3 AND lower(btrim(other.match_text))=lower(btrim($4))) RETURNING r.id,r.kind,r.match_text,r.category_id,r.enabled",
+            )
+            .bind(rule_id)
+            .bind(workspace.id)
+            .bind(transaction_kind_str(kind))
+            .bind(match_text)
+            .bind(category_id)
+            .bind(enabled)
+            .fetch_optional(&self.pool)
+            .await?
+        } else {
+            sqlx::query(
+                "INSERT INTO transaction_classification_rules(workspace_id,kind,match_text,category_id,enabled) SELECT $1,$2,$3,$4,$5 WHERE EXISTS(SELECT 1 FROM budget_categories c WHERE c.id=$4 AND c.workspace_id=$1 AND c.archived_at IS NULL AND (($2='income' AND c.kind='income') OR ($2='expense' AND c.kind IN ('expense','savings')))) AND NOT EXISTS(SELECT 1 FROM transaction_classification_rules other WHERE other.workspace_id=$1 AND other.kind=$2 AND lower(btrim(other.match_text))=lower(btrim($3))) ON CONFLICT DO NOTHING RETURNING id,kind,match_text,category_id,enabled",
+            )
+            .bind(workspace.id)
+            .bind(transaction_kind_str(kind))
+            .bind(match_text)
+            .bind(category_id)
+            .bind(enabled)
+            .fetch_optional(&self.pool)
+            .await?
+        };
+        let Some(row) = row else {
+            return Ok(None);
+        };
+        let id: Uuid = row.try_get("id")?;
+        let category_name: String = sqlx::query_scalar(
+            "SELECT name FROM budget_categories WHERE id=$1 AND workspace_id=$2",
+        )
+        .bind(category_id)
+        .bind(workspace.id)
+        .fetch_one(&self.pool)
+        .await?;
+        Ok(Some(TransactionClassificationRule {
+            id,
+            kind,
+            match_text: row.try_get("match_text")?,
+            category_id,
+            category_name,
+            enabled,
+        }))
+    }
+
+    async fn delete_classification_rule(
+        &self,
+        user_id: Uuid,
+        rule_id: Uuid,
+    ) -> anyhow::Result<bool> {
+        let result = sqlx::query(
+            "DELETE FROM transaction_classification_rules r USING workspace_memberships m WHERE r.workspace_id=m.workspace_id AND m.user_id=$1 AND r.id=$2",
+        )
+        .bind(user_id)
+        .bind(rule_id)
+        .execute(&self.pool)
+        .await?;
+        Ok(result.rows_affected() == 1)
     }
 
     async fn financial_report(
@@ -1094,7 +1460,7 @@ impl FinanceRepository for PostgresFinanceRepository {
     ) -> anyhow::Result<Option<Option<FinancialTransaction>>> {
         let mut tx = self.pool.begin().await?;
         let rule = sqlx::query(
-            "SELECT r.id,r.paused FROM recurring_transactions r JOIN workspace_memberships m ON m.workspace_id=r.workspace_id WHERE m.user_id=$1 AND r.id=$2 FOR UPDATE OF r",
+            "SELECT r.id,r.paused,r.workspace_id,r.next_due_on,r.kind,r.account_id,r.category_id,r.transfer_account_id,r.amount_minor,r.note FROM recurring_transactions r JOIN workspace_memberships m ON m.workspace_id=r.workspace_id WHERE m.user_id=$1 AND r.id=$2 FOR UPDATE OF r",
         )
         .bind(user_id)
         .bind(recurring_id)
@@ -1118,6 +1484,26 @@ impl FinanceRepository for PostgresFinanceRepository {
             tx.commit().await?;
             return Ok(Some(None));
         }
+        let recurring_kind = match rule.try_get::<String, _>("kind")?.as_str() {
+            "income" => TransactionKind::Income,
+            "expense" => TransactionKind::Expense,
+            "transfer" => TransactionKind::Transfer,
+            _ => anyhow::bail!("Invalid recurring transaction kind in database"),
+        };
+        let recurring_draft = TransactionDraft {
+            account_id: rule.try_get("account_id")?,
+            category_id: rule.try_get("category_id")?,
+            kind: recurring_kind,
+            amount_minor: rule.try_get("amount_minor")?,
+            budget_amount_minor: None,
+            budget_exchange_rate_scaled: None,
+            occurred_on: rule.try_get("next_due_on")?,
+            note: rule.try_get("note")?,
+            transfer_account_id: rule.try_get("transfer_account_id")?,
+            tags: Vec::new(),
+        };
+        Self::lock_transaction_signature(&mut tx, rule.try_get("workspace_id")?, &recurring_draft)
+            .await?;
         let inserted = sqlx::query_scalar::<_, Uuid>(
             "INSERT INTO transactions(workspace_id,account_id,category_id,kind,amount_minor,currency,occurred_on,note,transfer_account_id,budget_amount_minor,budget_exchange_rate_scaled) SELECT r.workspace_id,r.account_id,r.category_id,r.kind,r.amount_minor,a.currency,r.next_due_on,r.note,r.transfer_account_id,r.budget_amount_minor,r.budget_exchange_rate_scaled FROM recurring_transactions r JOIN financial_accounts a ON a.id=r.account_id AND a.archived_at IS NULL LEFT JOIN budget_categories c ON c.id=r.category_id WHERE r.id=$1 AND NOT r.paused AND r.next_due_on<=CURRENT_DATE AND ((r.kind='transfer' AND EXISTS(SELECT 1 FROM financial_accounts d WHERE d.id=r.transfer_account_id AND d.workspace_id=r.workspace_id AND d.archived_at IS NULL AND d.currency=a.currency)) OR (r.kind='income' AND r.budget_amount_minor IS NOT NULL AND c.archived_at IS NULL AND c.kind='income') OR (r.kind='expense' AND r.budget_amount_minor IS NOT NULL AND c.archived_at IS NULL AND c.kind IN ('expense','savings'))) RETURNING id",
         )
@@ -1150,6 +1536,76 @@ impl FinanceRepository for PostgresFinanceRepository {
         .iter()
         .map(savings_goal_from_row)
         .collect()
+    }
+
+    async fn list_debts(&self, user_id: Uuid) -> anyhow::Result<Vec<Debt>> {
+        sqlx::query(
+            "SELECT d.id,d.name,d.balance_minor,d.monthly_rate_basis_points,d.minimum_payment_minor,d.due_date,w.base_currency AS currency FROM workspace_memberships m JOIN workspaces w ON w.id=m.workspace_id JOIN financial_debts d ON d.workspace_id=w.id WHERE m.user_id=$1 ORDER BY d.name,d.id",
+        )
+        .bind(user_id)
+        .fetch_all(&self.pool)
+        .await?
+        .iter()
+        .map(debt_from_row)
+        .collect()
+    }
+
+    async fn save_debt(
+        &self,
+        user_id: Uuid,
+        debt_id: Option<Uuid>,
+        draft: &DebtDraft,
+    ) -> anyhow::Result<Option<Debt>> {
+        let id = if let Some(debt_id) = debt_id {
+            sqlx::query_scalar::<_, Uuid>(
+                "UPDATE financial_debts d SET name=$3,balance_minor=$4,monthly_rate_basis_points=$5,minimum_payment_minor=$6,due_date=$7,updated_at=NOW() FROM workspace_memberships m WHERE d.workspace_id=m.workspace_id AND m.user_id=$1 AND d.id=$2 RETURNING d.id",
+            )
+            .bind(user_id)
+            .bind(debt_id)
+            .bind(&draft.name)
+            .bind(draft.balance_minor)
+            .bind(draft.monthly_rate_basis_points as i32)
+            .bind(draft.minimum_payment_minor)
+            .bind(draft.due_date)
+            .fetch_optional(&self.pool)
+            .await?
+        } else {
+            sqlx::query_scalar::<_, Uuid>(
+                "INSERT INTO financial_debts(workspace_id,name,balance_minor,monthly_rate_basis_points,minimum_payment_minor,due_date) SELECT m.workspace_id,$2,$3,$4,$5,$6 FROM workspace_memberships m WHERE m.user_id=$1 RETURNING id",
+            )
+            .bind(user_id)
+            .bind(&draft.name)
+            .bind(draft.balance_minor)
+            .bind(draft.monthly_rate_basis_points as i32)
+            .bind(draft.minimum_payment_minor)
+            .bind(draft.due_date)
+            .fetch_optional(&self.pool)
+            .await?
+        };
+        match id {
+            Some(id) => {
+                let row = sqlx::query(
+                    "SELECT d.id,d.name,d.balance_minor,d.monthly_rate_basis_points,d.minimum_payment_minor,d.due_date,w.base_currency AS currency FROM workspace_memberships m JOIN workspaces w ON w.id=m.workspace_id JOIN financial_debts d ON d.workspace_id=w.id WHERE m.user_id=$1 AND d.id=$2",
+                )
+                .bind(user_id)
+                .bind(id)
+                .fetch_one(&self.pool)
+                .await?;
+                Ok(Some(debt_from_row(&row)?))
+            }
+            None => Ok(None),
+        }
+    }
+
+    async fn delete_debt(&self, user_id: Uuid, debt_id: Uuid) -> anyhow::Result<bool> {
+        let result = sqlx::query(
+            "DELETE FROM financial_debts d USING workspace_memberships m WHERE d.workspace_id=m.workspace_id AND m.user_id=$1 AND d.id=$2",
+        )
+        .bind(user_id)
+        .bind(debt_id)
+        .execute(&self.pool)
+        .await?;
+        Ok(result.rows_affected() == 1)
     }
 
     async fn create_savings_goal(
@@ -1280,6 +1736,23 @@ fn savings_goal_from_row(row: &PgRow) -> anyhow::Result<SavingsGoal> {
     })
 }
 
+fn debt_from_row(row: &PgRow) -> anyhow::Result<Debt> {
+    Ok(Debt {
+        id: row.try_get("id")?,
+        name: row.try_get("name")?,
+        balance_minor: row.try_get("balance_minor")?,
+        monthly_rate_basis_points: row.try_get::<i32, _>("monthly_rate_basis_points")? as u32,
+        minimum_payment_minor: row.try_get("minimum_payment_minor")?,
+        due_date: row.try_get("due_date")?,
+        currency: Currency::new(
+            row.try_get::<String, _>("currency")?
+                .trim()
+                .to_ascii_uppercase(),
+        )
+        .map_err(|_| anyhow::anyhow!("Invalid workspace currency in database"))?,
+    })
+}
+
 fn transaction_kind_str(kind: TransactionKind) -> &'static str {
     match kind {
         TransactionKind::Income => "income",
@@ -1321,6 +1794,7 @@ fn recurring_from_row(row: &PgRow) -> anyhow::Result<RecurringTransaction> {
             occurred_on: next_due_on,
             note: row.try_get("note")?,
             transfer_account_id: row.try_get("transfer_account_id")?,
+            tags: Vec::new(),
         },
         frequency,
         next_due_on,
@@ -1355,6 +1829,25 @@ fn transaction_from_row(row: &PgRow) -> anyhow::Result<FinancialTransaction> {
         note: row.try_get("note")?,
         transfer_account_id: row.try_get("transfer_account_id")?,
         transfer_account_name: row.try_get("transfer_account_name")?,
+        tags: Vec::new(),
+        reconciled: row.try_get("reconciled").unwrap_or(false),
+    })
+}
+
+fn classification_rule_from_row(row: &PgRow) -> anyhow::Result<TransactionClassificationRule> {
+    let kind: String = row.try_get("kind")?;
+    let kind = match kind.as_str() {
+        "income" => TransactionKind::Income,
+        "expense" => TransactionKind::Expense,
+        _ => anyhow::bail!("Invalid classification rule kind in database"),
+    };
+    Ok(TransactionClassificationRule {
+        id: row.try_get("id")?,
+        kind,
+        match_text: row.try_get("match_text")?,
+        category_id: row.try_get("category_id")?,
+        category_name: row.try_get("category_name")?,
+        enabled: row.try_get("enabled")?,
     })
 }
 

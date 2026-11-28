@@ -44,12 +44,12 @@ revocation are limited to the signed-in account that owns each client.
 | `accounts:read` | `GET /api/v1/finance/accounts`, `GET /api/v1/finance/accounts/archived` |
 | `accounts:write` | `POST /api/v1/finance/accounts`, `PATCH /api/v1/finance/accounts/{id}` |
 | `accounts:archive` | `DELETE /api/v1/finance/accounts/{id}`, `POST /api/v1/finance/accounts/{id}/restore` |
-| `transactions:read` | `GET /api/v1/finance/transactions` |
-| `transactions:write` | `POST /api/v1/finance/transactions`, `PATCH /api/v1/finance/transactions/{id}` |
+| `transactions:read` | `GET /api/v1/finance/transactions` (including optional `tag` filter), `GET /api/v1/finance/classification-rules` |
+| `transactions:write` | `POST /api/v1/finance/transactions` and `PATCH /api/v1/finance/transactions/{id}` (optional `tags` array), create/update/delete `/api/v1/finance/classification-rules` |
 | `transactions:delete` | `DELETE /api/v1/finance/transactions/{id}` |
-| `allocations:read` | `GET /api/v1/finance/month` |
-| `allocations:write` | `POST /api/v1/finance/allocations` |
-| `recurring:read` | `GET /api/v1/finance/recurring` |
+| `allocations:read` | `GET /api/v1/finance/month`, `GET /api/v1/finance/alerts?month=YYYY-MM-01`, `GET /api/v1/finance/alert-settings` |
+| `allocations:write` | `POST /api/v1/finance/allocations`, `PUT /api/v1/finance/alert-settings` |
+| `recurring:read` | `GET /api/v1/finance/recurring`, `GET /api/v1/finance/cash-flow?days=30`, `?days=60`, or `?days=90` |
 | `recurring:write` | `POST /api/v1/finance/recurring`, `PUT /api/v1/finance/recurring/{id}` (edit schedule), `PATCH /api/v1/finance/recurring/{id}` (pause/resume) |
 | `recurring:process` | `POST /api/v1/finance/recurring/{id}/record` or `/skip` |
 | `reports:read` | `GET /api/v1/finance/reports` |

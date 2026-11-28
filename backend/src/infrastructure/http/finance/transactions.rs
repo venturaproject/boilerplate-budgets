@@ -1,5 +1,45 @@
 use super::*;
 
+#[derive(Deserialize)]
+pub(in crate::infrastructure::http) struct SetTransactionReconciliation {
+    transaction_ids: Vec<Uuid>,
+    reconciled: bool,
+}
+
+#[derive(Deserialize)]
+pub(in crate::infrastructure::http) struct SetTransactionReconciliationState {
+    reconciled: bool,
+}
+
+pub(in crate::infrastructure::http) async fn set_transactions_reconciled(
+    State(state): State<HttpState>,
+    headers: HeaderMap,
+    Json(input): Json<SetTransactionReconciliation>,
+) -> Result<StatusCode, FinanceApiError> {
+    let user_id = finance_user(&state, &headers, "transactions:write").await?;
+    state
+        .finance
+        .set_transactions_reconciled(user_id, &input.transaction_ids, input.reconciled)
+        .await
+        .map_err(FinanceApiError::Finance)?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+pub(in crate::infrastructure::http) async fn set_transaction_reconciled(
+    State(state): State<HttpState>,
+    headers: HeaderMap,
+    Path(id): Path<Uuid>,
+    Json(input): Json<SetTransactionReconciliationState>,
+) -> Result<StatusCode, FinanceApiError> {
+    let user_id = finance_user(&state, &headers, "transactions:write").await?;
+    state
+        .finance
+        .set_transactions_reconciled(user_id, &[id], input.reconciled)
+        .await
+        .map_err(FinanceApiError::Finance)?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
 pub(in crate::infrastructure::http) async fn list_financial_transactions(
     State(state): State<HttpState>,
     headers: HeaderMap,
@@ -36,6 +76,7 @@ pub(in crate::infrastructure::http) async fn list_financial_transactions(
                 kind,
                 account_id: query.account_id,
                 category_id: query.category_id,
+                tag: query.tag,
                 unclassified_only: query.unclassified.unwrap_or(false),
                 date_from: query.date_from,
                 date_to: query.date_to,
@@ -48,6 +89,91 @@ pub(in crate::infrastructure::http) async fn list_financial_transactions(
         .await
         .map_err(FinanceApiError::Finance)?;
     Ok(Json(TransactionPageResponse::from(page)))
+}
+
+pub(in crate::infrastructure::http) async fn list_classification_rules(
+    State(state): State<HttpState>,
+    headers: HeaderMap,
+) -> Result<Json<Vec<ClassificationRuleResponse>>, FinanceApiError> {
+    let user_id = finance_user(&state, &headers, "transactions:read").await?;
+    let rules = state
+        .finance
+        .classification_rules(user_id)
+        .await
+        .map_err(FinanceApiError::Finance)?;
+    Ok(Json(
+        rules
+            .into_iter()
+            .map(ClassificationRuleResponse::from)
+            .collect(),
+    ))
+}
+
+pub(in crate::infrastructure::http) async fn create_classification_rule(
+    State(state): State<HttpState>,
+    headers: HeaderMap,
+    Json(input): Json<ClassificationRuleInput>,
+) -> Result<(StatusCode, Json<ClassificationRuleResponse>), FinanceApiError> {
+    let user_id = finance_user(&state, &headers, "transactions:write").await?;
+    let kind = parse_rule_kind(&input.kind)?;
+    let rule = state
+        .finance
+        .save_classification_rule(
+            user_id,
+            None,
+            kind,
+            &input.match_text,
+            input.category_id,
+            input.enabled.unwrap_or(true),
+        )
+        .await
+        .map_err(FinanceApiError::Finance)?;
+    Ok((StatusCode::CREATED, Json(rule.into())))
+}
+
+pub(in crate::infrastructure::http) async fn update_classification_rule(
+    State(state): State<HttpState>,
+    headers: HeaderMap,
+    Path(rule_id): Path<Uuid>,
+    Json(input): Json<ClassificationRuleInput>,
+) -> Result<Json<ClassificationRuleResponse>, FinanceApiError> {
+    let user_id = finance_user(&state, &headers, "transactions:write").await?;
+    let kind = parse_rule_kind(&input.kind)?;
+    let rule = state
+        .finance
+        .save_classification_rule(
+            user_id,
+            Some(rule_id),
+            kind,
+            &input.match_text,
+            input.category_id,
+            input.enabled.unwrap_or(true),
+        )
+        .await
+        .map_err(FinanceApiError::Finance)?;
+    Ok(Json(rule.into()))
+}
+
+pub(in crate::infrastructure::http) async fn delete_classification_rule(
+    State(state): State<HttpState>,
+    headers: HeaderMap,
+    Path(rule_id): Path<Uuid>,
+) -> Result<StatusCode, FinanceApiError> {
+    let user_id = finance_user(&state, &headers, "transactions:write").await?;
+    state
+        .finance
+        .delete_classification_rule(user_id, rule_id)
+        .await
+        .map_err(FinanceApiError::Finance)?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+fn parse_rule_kind(kind: &str) -> Result<TransactionKind, FinanceApiError> {
+    match kind {
+        "income" => Ok(TransactionKind::Income),
+        "expense" => Ok(TransactionKind::Expense),
+        _ => Err(FinanceApiError::Finance(FinanceError::InvalidInput)),
+    }
 }
 
 pub(in crate::infrastructure::http) async fn save_budget_allocations(
@@ -95,6 +221,7 @@ pub(in crate::infrastructure::http) async fn create_transaction(
                 occurred_on: input.occurred_on,
                 note: input.note,
                 transfer_account_id: input.transfer_account_id,
+                tags: input.tags,
             },
         )
         .await
@@ -164,6 +291,7 @@ fn import_candidates(
                     occurred_on: row.occurred_on,
                     note: row.note,
                     transfer_account_id: row.transfer_account_id,
+                    tags: Vec::new(),
                 },
             ))
         })
@@ -218,6 +346,7 @@ pub(in crate::infrastructure::http) async fn create_recurring_transaction(
                 occurred_on: input.occurred_on,
                 note: input.note,
                 transfer_account_id: input.transfer_account_id,
+                tags: Vec::new(),
             },
             frequency,
         )
@@ -272,6 +401,7 @@ pub(in crate::infrastructure::http) async fn update_recurring_transaction(
                 occurred_on: input.occurred_on,
                 note: input.note,
                 transfer_account_id: input.transfer_account_id,
+                tags: Vec::new(),
             },
             &input.frequency,
         )
@@ -335,6 +465,7 @@ pub(in crate::infrastructure::http) async fn update_transaction(
                 occurred_on: input.occurred_on,
                 note: input.note,
                 transfer_account_id: input.transfer_account_id,
+                tags: input.tags,
             },
         )
         .await

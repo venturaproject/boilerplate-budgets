@@ -1,16 +1,19 @@
 use std::sync::Arc;
 
-use chrono::{Datelike, NaiveDate};
+use chrono::{Datelike, Days, NaiveDate, Utc};
 use sha2::{Digest, Sha256};
 use thiserror::Error;
 use uuid::Uuid;
 
 use crate::domain::budget::{BudgetConversion, TransactionKind};
+use crate::domain::cash_flow::{CashFlowForecast, forecast_recurring_cash_flow};
 use crate::domain::finance::{
-    BudgetCategory, BudgetCurrencyContext, CategoryKind, FinanceRepository, FinanceRuleError,
-    FinancialAccount, FinancialReport, FinancialReportFilters, FinancialTransaction,
+    BudgetCategory, BudgetCurrencyContext, CategoryKind, Debt, DebtDraft, DebtPlan,
+    FinanceRepository, FinanceRuleError, FinancialAccount, FinancialAlertSettings,
+    FinancialAlertSnapshot, FinancialReport, FinancialReportFilters, FinancialTransaction,
     ImportTransactionOutcome, MonthOverview, RecurrenceFrequency, RecurringTransaction,
-    SavingsGoal, TransactionDraft, TransactionFilters, TransactionPage, Workspace, currency,
+    SavingsGoal, TransactionClassificationRule, TransactionDraft, TransactionFilters,
+    TransactionPage, Workspace, calculate_financial_alerts, currency, project_debt_plan,
     validate_color, validate_name,
 };
 
@@ -188,6 +191,73 @@ impl FinanceService {
             .map_err(internal)
     }
 
+    pub async fn financial_alert_settings(
+        &self,
+        user_id: Uuid,
+    ) -> Result<FinancialAlertSettings, FinanceError> {
+        self.workspace(user_id).await?;
+        self.repository
+            .financial_alert_settings(user_id)
+            .await
+            .map_err(internal)
+    }
+
+    pub async fn save_financial_alert_settings(
+        &self,
+        user_id: Uuid,
+        settings: &FinancialAlertSettings,
+    ) -> Result<(), FinanceError> {
+        let unique_accounts: std::collections::HashSet<_> = settings
+            .account_balance_thresholds
+            .iter()
+            .map(|threshold| threshold.account_id)
+            .collect();
+        if !(1..=100).contains(&settings.budget_warning_percent)
+            || unique_accounts.len() != settings.account_balance_thresholds.len()
+        {
+            return Err(FinanceError::InvalidInput);
+        }
+        self.workspace(user_id).await?;
+        if !self
+            .repository
+            .save_financial_alert_settings(user_id, settings)
+            .await
+            .map_err(internal)?
+        {
+            return Err(FinanceError::InvalidInput);
+        }
+        Ok(())
+    }
+
+    pub async fn financial_alerts(
+        &self,
+        user_id: Uuid,
+        month: NaiveDate,
+    ) -> Result<FinancialAlertSnapshot, FinanceError> {
+        if month.day() != 1 {
+            return Err(FinanceError::InvalidInput);
+        }
+        self.workspace(user_id).await?;
+        let overview = self
+            .repository
+            .month_overview(user_id, month)
+            .await
+            .map_err(internal)?
+            .ok_or(FinanceError::NotFound)?;
+        let accounts = self
+            .repository
+            .list_accounts(user_id)
+            .await
+            .map_err(internal)?;
+        let settings = self
+            .repository
+            .financial_alert_settings(user_id)
+            .await
+            .map_err(internal)?;
+        calculate_financial_alerts(&overview, &accounts, &settings)
+            .ok_or(FinanceError::InvalidInput)
+    }
+
     pub async fn create_account(
         &self,
         user_id: Uuid,
@@ -304,6 +374,7 @@ impl FinanceService {
         user_id: Uuid,
         mut draft: TransactionDraft,
     ) -> Result<FinancialTransaction, FinanceError> {
+        normalize_transaction_tags(&mut draft)?;
         validate_transaction_draft(&draft)?;
         let context = self.budget_currency_context(user_id).await?;
         prepare_budget_conversion(&context, &mut draft)?;
@@ -345,7 +416,8 @@ impl FinanceService {
         let context = self.budget_currency_context(user_id).await?;
         let mut results = Vec::with_capacity(candidates.len());
         for (line, idempotency_key, mut draft) in candidates {
-            if validate_transaction_draft(&draft).is_err()
+            if normalize_transaction_tags(&mut draft).is_err()
+                || validate_transaction_draft(&draft).is_err()
                 || prepare_budget_conversion(&context, &mut draft).is_err()
             {
                 results.push(ImportTransactionResult {
@@ -382,6 +454,7 @@ impl FinanceService {
         transaction_id: Uuid,
         mut draft: TransactionDraft,
     ) -> Result<FinancialTransaction, FinanceError> {
+        normalize_transaction_tags(&mut draft)?;
         validate_transaction_draft(&draft)?;
         let context = self.budget_currency_context(user_id).await?;
         prepare_budget_conversion(&context, &mut draft)?;
@@ -440,12 +513,101 @@ impl FinanceService {
             .take()
             .map(|query| query.trim().to_owned())
             .filter(|query| !query.is_empty());
+        filters.tag = filters
+            .tag
+            .take()
+            .map(|tag| tag.trim().to_owned())
+            .filter(|tag| !tag.is_empty());
+        if filters
+            .tag
+            .as_ref()
+            .is_some_and(|tag| tag.chars().count() > 32)
+        {
+            return Err(FinanceError::InvalidInput);
+        }
         self.workspace(user_id).await?;
         self.repository
             .list_transactions(user_id, &filters)
             .await
             .map_err(internal)?
             .ok_or(FinanceError::NotFound)
+    }
+
+    pub async fn set_transactions_reconciled(
+        &self,
+        user_id: Uuid,
+        transaction_ids: &[Uuid],
+        reconciled: bool,
+    ) -> Result<(), FinanceError> {
+        let unique_ids: std::collections::HashSet<_> = transaction_ids.iter().collect();
+        if transaction_ids.is_empty()
+            || transaction_ids.len() > MAX_IMPORT_TRANSACTIONS
+            || unique_ids.len() != transaction_ids.len()
+        {
+            return Err(FinanceError::InvalidInput);
+        }
+        self.workspace(user_id).await?;
+        if !self
+            .repository
+            .set_transactions_reconciled(user_id, transaction_ids, reconciled)
+            .await
+            .map_err(internal)?
+        {
+            return Err(FinanceError::NotFound);
+        }
+        Ok(())
+    }
+
+    pub async fn classification_rules(
+        &self,
+        user_id: Uuid,
+    ) -> Result<Vec<TransactionClassificationRule>, FinanceError> {
+        self.workspace(user_id).await?;
+        self.repository
+            .list_classification_rules(user_id)
+            .await
+            .map_err(internal)
+    }
+
+    pub async fn save_classification_rule(
+        &self,
+        user_id: Uuid,
+        rule_id: Option<Uuid>,
+        kind: TransactionKind,
+        match_text: &str,
+        category_id: Uuid,
+        enabled: bool,
+    ) -> Result<TransactionClassificationRule, FinanceError> {
+        if kind == TransactionKind::Transfer {
+            return Err(FinanceError::InvalidInput);
+        }
+        let match_text = match_text.trim();
+        if match_text.is_empty() || match_text.chars().count() > 100 {
+            return Err(FinanceError::InvalidInput);
+        }
+        self.workspace(user_id).await?;
+        self.repository
+            .save_classification_rule(user_id, rule_id, kind, match_text, category_id, enabled)
+            .await
+            .map_err(internal)?
+            .ok_or(FinanceError::InvalidInput)
+    }
+
+    pub async fn delete_classification_rule(
+        &self,
+        user_id: Uuid,
+        rule_id: Uuid,
+    ) -> Result<(), FinanceError> {
+        self.workspace(user_id).await?;
+        if !self
+            .repository
+            .delete_classification_rule(user_id, rule_id)
+            .await
+            .map_err(internal)?
+        {
+            return Err(FinanceError::NotFound);
+        }
+        Ok(())
     }
 
     pub async fn financial_report(
@@ -476,6 +638,33 @@ impl FinanceService {
             .list_recurring_transactions(user_id)
             .await
             .map_err(internal)
+    }
+
+    pub async fn cash_flow_forecast(
+        &self,
+        user_id: Uuid,
+        days: u32,
+    ) -> Result<CashFlowForecast, FinanceError> {
+        if !matches!(days, 30 | 60 | 90) {
+            return Err(FinanceError::InvalidInput);
+        }
+        self.workspace(user_id).await?;
+        let accounts = self
+            .repository
+            .list_accounts(user_id)
+            .await
+            .map_err(internal)?;
+        let recurring = self
+            .repository
+            .list_recurring_transactions(user_id)
+            .await
+            .map_err(internal)?;
+        let from = Utc::now().date_naive();
+        let through = from
+            .checked_add_days(Days::new(days.into()))
+            .ok_or(FinanceError::InvalidInput)?;
+        forecast_recurring_cash_flow(&accounts, &recurring, from, through)
+            .ok_or(FinanceError::InvalidInput)
     }
 
     pub async fn create_recurring_transaction(
@@ -565,6 +754,68 @@ impl FinanceService {
             .list_savings_goals(user_id)
             .await
             .map_err(internal)
+    }
+
+    pub async fn debts(&self, user_id: Uuid) -> Result<Vec<Debt>, FinanceError> {
+        self.workspace(user_id).await?;
+        self.repository.list_debts(user_id).await.map_err(internal)
+    }
+
+    pub async fn save_debt(
+        &self,
+        user_id: Uuid,
+        debt_id: Option<Uuid>,
+        mut draft: DebtDraft,
+    ) -> Result<Debt, FinanceError> {
+        draft.name = validate_name(&draft.name).map_err(|_| FinanceError::InvalidInput)?;
+        if draft.balance_minor < 0
+            || draft.minimum_payment_minor < 0
+            || draft.monthly_rate_basis_points > 10_000
+        {
+            return Err(FinanceError::InvalidInput);
+        }
+        self.workspace(user_id).await?;
+        self.repository
+            .save_debt(user_id, debt_id, &draft)
+            .await
+            .map_err(internal)?
+            .ok_or(FinanceError::NotFound)
+    }
+
+    pub async fn delete_debt(&self, user_id: Uuid, debt_id: Uuid) -> Result<(), FinanceError> {
+        self.workspace(user_id).await?;
+        if !self
+            .repository
+            .delete_debt(user_id, debt_id)
+            .await
+            .map_err(internal)?
+        {
+            return Err(FinanceError::NotFound);
+        }
+        Ok(())
+    }
+
+    pub async fn debt_plan(
+        &self,
+        user_id: Uuid,
+        monthly_extra_minor: i64,
+    ) -> Result<DebtPlan, FinanceError> {
+        if monthly_extra_minor < 0 {
+            return Err(FinanceError::InvalidInput);
+        }
+        let workspace = self.workspace(user_id).await?;
+        let debts = self
+            .repository
+            .list_debts(user_id)
+            .await
+            .map_err(internal)?;
+        if debts.is_empty() {
+            return Ok(DebtPlan {
+                currency: workspace.base_currency,
+                scenarios: Vec::new(),
+            });
+        }
+        project_debt_plan(&debts, monthly_extra_minor).ok_or(FinanceError::InvalidInput)
     }
 
     pub async fn create_savings_goal(
@@ -658,7 +909,14 @@ fn prepare_budget_conversion(
 }
 
 fn validate_transaction_draft(draft: &TransactionDraft) -> Result<(), FinanceError> {
-    if draft.amount_minor <= 0 || draft.note.chars().count() > 500 {
+    if draft.amount_minor <= 0
+        || draft.note.chars().count() > 500
+        || draft.tags.len() > 10
+        || draft.tags.iter().any(|tag| {
+            let length = tag.chars().count();
+            length == 0 || length > 32 || tag.trim() != tag
+        })
+    {
         return Err(FinanceError::InvalidInput);
     }
     let kind_is_valid = match draft.kind {
@@ -673,6 +931,26 @@ fn validate_transaction_draft(draft: &TransactionDraft) -> Result<(), FinanceErr
     if !kind_is_valid {
         return Err(FinanceError::InvalidInput);
     }
+    Ok(())
+}
+
+fn normalize_transaction_tags(draft: &mut TransactionDraft) -> Result<(), FinanceError> {
+    let mut seen = std::collections::HashSet::new();
+    let mut tags = Vec::with_capacity(draft.tags.len());
+    for value in &draft.tags {
+        let tag = value.trim();
+        let key = tag.to_lowercase();
+        if tag.is_empty() || tag.chars().count() > 32 {
+            return Err(FinanceError::InvalidInput);
+        }
+        if seen.insert(key) {
+            tags.push(tag.to_owned());
+        }
+    }
+    if tags.len() > 10 {
+        return Err(FinanceError::InvalidInput);
+    }
+    draft.tags = tags;
     Ok(())
 }
 
@@ -1031,6 +1309,24 @@ mod tests {
             Ok(false)
         }
 
+        async fn financial_alert_settings(
+            &self,
+            _user_id: Uuid,
+        ) -> anyhow::Result<FinancialAlertSettings> {
+            Ok(FinancialAlertSettings {
+                budget_warning_percent: 80,
+                account_balance_thresholds: Vec::new(),
+            })
+        }
+
+        async fn save_financial_alert_settings(
+            &self,
+            _user_id: Uuid,
+            _settings: &FinancialAlertSettings,
+        ) -> anyhow::Result<bool> {
+            Ok(true)
+        }
+
         async fn month_overview(
             &self,
             _user_id: Uuid,
@@ -1104,6 +1400,42 @@ mod tests {
             }))
         }
 
+        async fn set_transactions_reconciled(
+            &self,
+            _user_id: Uuid,
+            _transaction_ids: &[Uuid],
+            _reconciled: bool,
+        ) -> anyhow::Result<bool> {
+            Ok(false)
+        }
+
+        async fn list_classification_rules(
+            &self,
+            _user_id: Uuid,
+        ) -> anyhow::Result<Vec<TransactionClassificationRule>> {
+            Ok(Vec::new())
+        }
+
+        async fn save_classification_rule(
+            &self,
+            _user_id: Uuid,
+            _rule_id: Option<Uuid>,
+            _kind: TransactionKind,
+            _match_text: &str,
+            _category_id: Uuid,
+            _enabled: bool,
+        ) -> anyhow::Result<Option<TransactionClassificationRule>> {
+            Ok(None)
+        }
+
+        async fn delete_classification_rule(
+            &self,
+            _user_id: Uuid,
+            _rule_id: Uuid,
+        ) -> anyhow::Result<bool> {
+            Ok(false)
+        }
+
         async fn financial_report(
             &self,
             _user_id: Uuid,
@@ -1167,6 +1499,23 @@ mod tests {
 
         async fn list_savings_goals(&self, _user_id: Uuid) -> anyhow::Result<Vec<SavingsGoal>> {
             Ok(Vec::new())
+        }
+
+        async fn list_debts(&self, _user_id: Uuid) -> anyhow::Result<Vec<Debt>> {
+            Ok(Vec::new())
+        }
+
+        async fn save_debt(
+            &self,
+            _user_id: Uuid,
+            _debt_id: Option<Uuid>,
+            _draft: &DebtDraft,
+        ) -> anyhow::Result<Option<Debt>> {
+            Ok(None)
+        }
+
+        async fn delete_debt(&self, _user_id: Uuid, _debt_id: Uuid) -> anyhow::Result<bool> {
+            Ok(false)
         }
 
         async fn create_savings_goal(
@@ -1351,6 +1700,7 @@ mod tests {
                     page_size: 25,
                     sort_by: None,
                     sort_descending: false,
+                    tag: None,
                 },
             )
             .await
@@ -1371,11 +1721,32 @@ mod tests {
             page_size: 101,
             sort_by: None,
             sort_descending: false,
+            tag: None,
         };
         assert!(matches!(
             service.list_transactions(user, invalid).await,
             Err(FinanceError::InvalidInput)
         ));
+    }
+
+    #[tokio::test]
+    async fn classification_rules_reject_empty_or_oversized_matches_and_transfers() {
+        let service = FinanceService::new(Arc::new(InMemoryFinanceRepository::default()));
+        let user = Uuid::new_v4();
+        let category = Uuid::new_v4();
+        let oversized = "x".repeat(101);
+        for (kind, match_text) in [
+            (TransactionKind::Expense, "  "),
+            (TransactionKind::Expense, oversized.as_str()),
+            (TransactionKind::Transfer, "wire"),
+        ] {
+            assert!(matches!(
+                service
+                    .save_classification_rule(user, None, kind, match_text, category, true)
+                    .await,
+                Err(FinanceError::InvalidInput)
+            ));
+        }
     }
 
     #[tokio::test]

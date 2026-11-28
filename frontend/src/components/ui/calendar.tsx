@@ -19,7 +19,7 @@ export function Calendar({ className, classNames, ...props }: DayPickerProps) {
         weekday: "w-9 rounded-md text-center text-xs font-normal text-zinc-500",
         week: "mt-2 flex w-full",
         day: "relative size-9 p-0 text-center text-sm",
-        day_button: "inline-flex size-9 items-center justify-center rounded-md font-normal hover:bg-zinc-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-zinc-400 data-[selected-single=true]:bg-zinc-900 data-[selected-single=true]:text-white data-[range-start=true]:rounded-md data-[range-start=true]:bg-zinc-900 data-[range-start=true]:text-white data-[range-middle=true]:rounded-none data-[range-middle=true]:bg-zinc-100 data-[range-middle=true]:text-zinc-900 data-[range-end=true]:rounded-md data-[range-end=true]:bg-zinc-900 data-[range-end=true]:text-white",
+        day_button: "inline-flex size-9 items-center justify-center rounded-full font-normal tabular-nums transition-colors hover:bg-zinc-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-zinc-400 data-[today=true]:bg-emerald-50 data-[today=true]:font-semibold data-[today=true]:text-emerald-700 data-[today=true]:ring-1 data-[today=true]:ring-emerald-300 data-[selected-single=true]:bg-zinc-900 data-[selected-single=true]:text-white data-[selected-single=true]:ring-2 data-[selected-single=true]:ring-emerald-500 data-[selected-single=true]:ring-offset-2 data-[range-start=true]:rounded-full data-[range-start=true]:bg-zinc-900 data-[range-start=true]:text-white data-[range-middle=true]:rounded-none data-[range-middle=true]:bg-zinc-100 data-[range-middle=true]:text-zinc-900 data-[range-end=true]:rounded-full data-[range-end=true]:bg-zinc-900 data-[range-end=true]:text-white",
         range_start: "rounded-l-md",
         range_middle: "rounded-none",
         range_end: "rounded-r-md",
@@ -47,6 +47,7 @@ function CalendarDayButton({ className, day, modifiers, ...props }: ComponentPro
       data-range-start={modifiers.range_start}
       data-range-middle={modifiers.range_middle}
       data-range-end={modifiers.range_end}
+      data-today={modifiers.today}
       className={cn(className)}
       {...props}
     />

@@ -113,6 +113,26 @@ export interface SavingsGoal {
   currency: string;
 }
 
+export interface Debt {
+  id: string;
+  name: string;
+  balance_minor: number;
+  monthly_rate_basis_points: number;
+  minimum_payment_minor: number;
+  due_date: string | null;
+  currency: string;
+}
+
+export interface DebtPlan {
+  currency: string;
+  scenarios: {
+    strategy: "minimum_only" | "highest_rate_first" | "lowest_balance_first";
+    debt_free_months: number | null;
+    total_interest_minor: number;
+    monthly_extra_minor: number;
+  }[];
+}
+
 export interface FinancialTransaction {
   id: string;
   account_id: string;
@@ -130,6 +150,17 @@ export interface FinancialTransaction {
   note: string;
   transfer_account_id: string | null;
   transfer_account_name: string | null;
+  tags: string[];
+  reconciled: boolean;
+}
+
+export interface TransactionClassificationRule {
+  id: string;
+  kind: "income" | "expense";
+  match_text: string;
+  category_id: string;
+  category_name: string;
+  enabled: boolean;
 }
 
 export interface RecurringTransaction {
@@ -161,6 +192,7 @@ export interface TransactionFilters {
   kind: "" | FinancialTransaction["kind"];
   account_id: string;
   category_id: string;
+  tag: string;
   unclassified: boolean;
   date_from: string;
   date_to: string;
@@ -196,6 +228,53 @@ export interface FinancialReport {
     account_name: string;
     income_minor: number;
     expense_minor: number;
+  }[];
+}
+
+export interface CashFlowForecast {
+  from: string;
+  through: string;
+  accounts: {
+    account_id: string;
+    account_name: string;
+    currency: string;
+    current_balance_minor: number;
+    projected_balance_minor: number;
+    lowest_balance_minor: number;
+    lowest_balance_on: string;
+  }[];
+  occurrences: {
+    recurring_id: string;
+    due_on: string;
+    note: string;
+    kind: "income" | "expense" | "transfer";
+    account_id: string;
+    transfer_account_id: string | null;
+    amount_minor: number;
+  }[];
+}
+
+export interface FinancialAlertSettings {
+  budget_warning_percent: number;
+  account_balance_thresholds: { account_id: string; threshold_minor: number }[];
+}
+
+export interface FinancialAlertSnapshot {
+  budget_warning_percent: number;
+  budget_alerts: {
+    category_id: string;
+    category_name: string;
+    color: string;
+    planned_minor: number;
+    spent_minor: number;
+    percent_used: number;
+  }[];
+  low_balance_alerts: {
+    account_id: string;
+    account_name: string;
+    currency: string;
+    balance_minor: number;
+    threshold_minor: number;
   }[];
 }
 

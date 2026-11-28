@@ -1,4 +1,4 @@
-import type { BudgetCategory, CategoryKind, FinancialAccount, FinancialReport, MonthOverview, RecurringTransaction, SavingsGoal, TransactionFilters, TransactionPage, Workspace } from "../types";
+import type { BudgetCategory, CashFlowForecast, CategoryKind, Debt, DebtPlan, FinancialAccount, FinancialAlertSettings, FinancialAlertSnapshot, FinancialReport, MonthOverview, RecurringTransaction, SavingsGoal, TransactionClassificationRule, TransactionFilters, TransactionPage, Workspace } from "../types";
 import { notifySessionExpired } from "./session-events";
 import { requestSignal } from "./request-signal";
 
@@ -98,12 +98,33 @@ export const financeApi = {
     request<SavingsGoal>(`/finance/savings-goals/${encodeURIComponent(id)}`, { method: "PATCH", body: JSON.stringify(input) }),
   deleteSavingsGoal: (id: string) =>
     request<void>(`/finance/savings-goals/${encodeURIComponent(id)}`, { method: "DELETE" }),
+  debts: () => request<Debt[]>("/finance/debts"),
+  saveDebt: (input: Omit<Debt, "id" | "currency">, id?: string) =>
+    request<Debt>(id ? `/finance/debts/${encodeURIComponent(id)}` : "/finance/debts", {
+      method: id ? "PUT" : "POST",
+      body: JSON.stringify(input),
+    }),
+  deleteDebt: (id: string) =>
+    request<void>(`/finance/debts/${encodeURIComponent(id)}`, { method: "DELETE" }),
+  debtPlan: (monthlyExtraMinor: number, signal?: AbortSignal) =>
+    request<DebtPlan>(`/finance/debt-plan?monthly_extra_minor=${monthlyExtraMinor}`, { signal }),
   report: (filters: { date_from: string; date_to: string; account_id?: string; category_id?: string }, signal?: AbortSignal) => {
     const params = new URLSearchParams({ date_from: filters.date_from, date_to: filters.date_to });
     if (filters.account_id) params.set("account_id", filters.account_id);
     if (filters.category_id) params.set("category_id", filters.category_id);
     return request<FinancialReport>(`/finance/reports?${params}`, { signal });
   },
+  cashFlowForecast: (days: 30 | 60 | 90, signal?: AbortSignal) =>
+    request<CashFlowForecast>(`/finance/cash-flow?days=${days}`, { signal }),
+  financialAlertSettings: () =>
+    request<FinancialAlertSettings>("/finance/alert-settings"),
+  financialAlerts: (month: string, signal?: AbortSignal) =>
+    request<FinancialAlertSnapshot>(`/finance/alerts?month=${encodeURIComponent(month)}`, { signal }),
+  saveFinancialAlertSettings: (settings: FinancialAlertSettings) =>
+    request<FinancialAlertSettings>("/finance/alert-settings", {
+      method: "PUT",
+      body: JSON.stringify(settings),
+    }),
   transactions: (month: string, filters: TransactionFilters, signal?: AbortSignal) => {
     const params = new URLSearchParams({
       month,
@@ -116,6 +137,7 @@ export const financeApi = {
     if (filters.kind) params.set("kind", filters.kind);
     if (filters.account_id) params.set("account_id", filters.account_id);
     if (filters.category_id) params.set("category_id", filters.category_id);
+    if (filters.tag.trim()) params.set("tag", filters.tag.trim());
     if (filters.unclassified) params.set("unclassified", "true");
     if (filters.date_from) params.set("date_from", filters.date_from);
     if (filters.date_to) params.set("date_to", filters.date_to);
@@ -126,6 +148,18 @@ export const financeApi = {
       method: "POST",
       body: JSON.stringify({ month, allocations }),
     }),
+  classificationRules: () => request<TransactionClassificationRule[]>("/finance/classification-rules"),
+  saveClassificationRule: (input: {
+    kind: "income" | "expense";
+    match_text: string;
+    category_id: string;
+    enabled?: boolean;
+  }, id?: string) => request<TransactionClassificationRule>(
+    `/finance/classification-rules${id ? `/${encodeURIComponent(id)}` : ""}`,
+    { method: id ? "PATCH" : "POST", body: JSON.stringify(input) },
+  ),
+  deleteClassificationRule: (id: string) =>
+    request<void>(`/finance/classification-rules/${encodeURIComponent(id)}`, { method: "DELETE" }),
   createTransaction: (input: {
     account_id: string;
     category_id: string | null;
@@ -135,6 +169,7 @@ export const financeApi = {
     occurred_on: string;
     note: string;
     transfer_account_id: string | null;
+    tags: string[];
   }) => request("/finance/transactions", { method: "POST", body: JSON.stringify(input) }),
   findImportDuplicates: (transactions: ImportTransactionInput[]) =>
     request<number[]>("/finance/transactions/import/duplicates", {
@@ -155,6 +190,7 @@ export const financeApi = {
     occurred_on: string;
     note: string;
     transfer_account_id: string | null;
+    tags: string[];
   }) => request(`/finance/transactions/${encodeURIComponent(id)}`, {
     method: "PATCH",
     body: JSON.stringify(input),
@@ -162,6 +198,11 @@ export const financeApi = {
   deleteTransaction: (id: string) => request<void>(`/finance/transactions/${encodeURIComponent(id)}`, {
     method: "DELETE",
   }),
+  setTransactionsReconciled: (transactionIds: string[], reconciled: boolean) =>
+    request<void>("/finance/transactions/reconciliation", {
+      method: "POST",
+      body: JSON.stringify({ transaction_ids: transactionIds, reconciled }),
+    }),
   recurringTransactions: () => request<RecurringTransaction[]>("/finance/recurring"),
   setRecurringPaused: (id: string, paused: boolean) =>
     request<void>(`/finance/recurring/${encodeURIComponent(id)}`, {

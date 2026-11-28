@@ -3,7 +3,7 @@ use boilerplate_budgets::{
     domain::{
         budget::{Currency, TransactionKind},
         finance::{
-            FinanceRepository, FinancialReportFilters, ImportTransactionOutcome,
+            DebtDraft, FinanceRepository, FinancialReportFilters, ImportTransactionOutcome,
             RecurrenceFrequency, TransactionDraft, TransactionFilters, TransactionSortField,
         },
     },
@@ -84,6 +84,7 @@ async fn savings_goals_track_category_contributions_and_are_workspace_scoped(poo
                 occurred_on: NaiveDate::from_ymd_opt(2026, 11, 10).unwrap(),
                 note: "Savings contribution".into(),
                 transfer_account_id: None,
+                tags: Vec::new(),
             },
         )
         .await
@@ -144,6 +145,7 @@ async fn unclassified_transactions_are_listed_and_suggestions_are_reviewable(poo
                 occurred_on: date,
                 note: "Market purchase".into(),
                 transfer_account_id: None,
+                tags: Vec::new(),
             },
         )
         .await
@@ -162,6 +164,7 @@ async fn unclassified_transactions_are_listed_and_suggestions_are_reviewable(poo
                 occurred_on: date,
                 note: "  market purchase ".into(),
                 transfer_account_id: None,
+                tags: Vec::new(),
             },
         )
         .await
@@ -180,6 +183,7 @@ async fn unclassified_transactions_are_listed_and_suggestions_are_reviewable(poo
         page_size: 25,
         sort_by: None,
         sort_descending: false,
+        tag: None,
     };
     let inbox = repository
         .list_transactions(user_id, &filters)
@@ -207,6 +211,7 @@ async fn unclassified_transactions_are_listed_and_suggestions_are_reviewable(poo
                 occurred_on: date,
                 note: "Market purchase".into(),
                 transfer_account_id: None,
+                tags: Vec::new(),
             },
         )
         .await
@@ -241,6 +246,7 @@ async fn unclassified_transactions_are_listed_and_suggestions_are_reviewable(poo
                 occurred_on: pending.occurred_on,
                 note: pending.note.clone(),
                 transfer_account_id: None,
+                tags: Vec::new(),
             },
         )
         .await
@@ -257,6 +263,108 @@ async fn unclassified_transactions_are_listed_and_suggestions_are_reviewable(poo
         0
     );
     assert_ne!(categorized.id, saved.id);
+}
+
+#[sqlx::test(migrations = "./migrations")]
+#[ignore = "requires PostgreSQL; run inside the Compose API container with --ignored"]
+async fn classification_rules_suggest_only_unambiguous_workspace_categories(pool: PgPool) {
+    let repository = PostgresFinanceRepository::new(pool.clone());
+    let (user_id, _) = create_user_workspace(&pool, "rules").await;
+    let (other_user_id, _) = create_user_workspace(&pool, "other-rules").await;
+    let account = repository
+        .create_account(user_id, "Checking", &Currency::new("EUR").unwrap(), 0)
+        .await
+        .unwrap()
+        .unwrap();
+    let groceries = repository
+        .create_category(user_id, "Groceries", crate_kind("expense"), "#558866", None)
+        .await
+        .unwrap()
+        .unwrap();
+    let transport = repository
+        .create_category(user_id, "Transport", crate_kind("expense"), "#667788", None)
+        .await
+        .unwrap()
+        .unwrap();
+    repository
+        .save_classification_rule(
+            user_id,
+            None,
+            TransactionKind::Expense,
+            "market",
+            groceries.id,
+            true,
+        )
+        .await
+        .unwrap()
+        .unwrap();
+    let pending = repository
+        .create_transaction(
+            user_id,
+            &TransactionDraft {
+                account_id: account.id,
+                category_id: None,
+                kind: TransactionKind::Expense,
+                amount_minor: 3_000,
+                budget_amount_minor: Some(3_000),
+                budget_exchange_rate_scaled: Some(100_000_000),
+                occurred_on: NaiveDate::from_ymd_opt(2026, 11, 8).unwrap(),
+                note: "CARD MARKET CENTRAL".into(),
+                transfer_account_id: None,
+                tags: Vec::new(),
+            },
+        )
+        .await
+        .unwrap()
+        .unwrap();
+    let filters = TransactionFilters {
+        month: NaiveDate::from_ymd_opt(2026, 11, 1).unwrap(),
+        query: None,
+        kind: None,
+        account_id: None,
+        category_id: None,
+        unclassified_only: true,
+        date_from: None,
+        date_to: None,
+        page: 1,
+        page_size: 25,
+        sort_by: None,
+        sort_descending: false,
+        tag: None,
+    };
+    let inbox = repository
+        .list_transactions(user_id, &filters)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(inbox.items[0].id, pending.id);
+    assert_eq!(inbox.items[0].suggested_category_id, Some(groceries.id));
+    assert!(
+        repository
+            .list_classification_rules(other_user_id)
+            .await
+            .unwrap()
+            .is_empty()
+    );
+
+    repository
+        .save_classification_rule(
+            user_id,
+            None,
+            TransactionKind::Expense,
+            "central",
+            transport.id,
+            true,
+        )
+        .await
+        .unwrap()
+        .unwrap();
+    let inbox = repository
+        .list_transactions(user_id, &filters)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(inbox.items[0].suggested_category_id, None);
 }
 
 #[sqlx::test(migrations = "./migrations")]
@@ -314,6 +422,7 @@ async fn month_overview_carries_positive_and_negative_category_balances_forward(
                     occurred_on: NaiveDate::from_ymd_opt(2026, 10, 15).unwrap(),
                     note: note.into(),
                     transfer_account_id: None,
+                    tags: Vec::new(),
                 },
             )
             .await
@@ -343,6 +452,7 @@ async fn month_overview_carries_positive_and_negative_category_balances_forward(
                 occurred_on: NaiveDate::from_ymd_opt(2026, 11, 10).unwrap(),
                 note: "November expense".into(),
                 transfer_account_id: None,
+                tags: Vec::new(),
             },
         )
         .await
@@ -453,6 +563,7 @@ async fn finance_repository_scopes_persists_filters_and_recalculates_balances(po
                 occurred_on: first_date,
                 note: "Monthly salary".into(),
                 transfer_account_id: None,
+                tags: Vec::new(),
             },
         )
         .await
@@ -471,6 +582,7 @@ async fn finance_repository_scopes_persists_filters_and_recalculates_balances(po
                 occurred_on: first_date,
                 note: "Rent payment".into(),
                 transfer_account_id: None,
+                tags: Vec::new(),
             },
         )
         .await
@@ -489,6 +601,7 @@ async fn finance_repository_scopes_persists_filters_and_recalculates_balances(po
                 occurred_on: second_date,
                 note: "Groceries".into(),
                 transfer_account_id: None,
+                tags: Vec::new(),
             },
         )
         .await
@@ -507,6 +620,7 @@ async fn finance_repository_scopes_persists_filters_and_recalculates_balances(po
                 occurred_on: second_date,
                 note: "Move to reserve".into(),
                 transfer_account_id: Some(destination.id),
+                tags: Vec::new(),
             },
         )
         .await
@@ -526,6 +640,7 @@ async fn finance_repository_scopes_persists_filters_and_recalculates_balances(po
                     occurred_on: first_date,
                     note: "cross-workspace".into(),
                     transfer_account_id: None,
+                    tags: Vec::new(),
                 },
             )
             .await
@@ -598,6 +713,7 @@ async fn finance_repository_scopes_persists_filters_and_recalculates_balances(po
                 page_size: 10,
                 sort_by: None,
                 sort_descending: false,
+                tag: None,
             },
         )
         .await
@@ -622,6 +738,7 @@ async fn finance_repository_scopes_persists_filters_and_recalculates_balances(po
                 page_size: 10,
                 sort_by: Some(TransactionSortField::Amount),
                 sort_descending: false,
+                tag: None,
             },
         )
         .await
@@ -652,6 +769,7 @@ async fn finance_repository_scopes_persists_filters_and_recalculates_balances(po
                 page_size: 1,
                 sort_by: None,
                 sort_descending: false,
+                tag: None,
             },
         )
         .await
@@ -674,6 +792,7 @@ async fn finance_repository_scopes_persists_filters_and_recalculates_balances(po
                 occurred_on: second_date,
                 note: "Updated rent".into(),
                 transfer_account_id: None,
+                tags: Vec::new(),
             },
         )
         .await
@@ -695,6 +814,7 @@ async fn finance_repository_scopes_persists_filters_and_recalculates_balances(po
                     occurred_on: second_date,
                     note: "unauthorized".into(),
                     transfer_account_id: None,
+                    tags: Vec::new(),
                 },
             )
             .await
@@ -746,6 +866,7 @@ async fn finance_repository_scopes_persists_filters_and_recalculates_balances(po
                     occurred_on: second_date,
                     note: "archived account".into(),
                     transfer_account_id: None,
+                    tags: Vec::new(),
                 },
             )
             .await
@@ -806,6 +927,7 @@ async fn finance_repository_scopes_persists_filters_and_recalculates_balances(po
                     occurred_on: second_date,
                     note: "archived category".into(),
                     transfer_account_id: None,
+                    tags: Vec::new(),
                 }
             )
             .await
@@ -828,6 +950,7 @@ async fn finance_repository_scopes_persists_filters_and_recalculates_balances(po
                 page_size: 10,
                 sort_by: None,
                 sort_descending: false,
+                tag: None,
             },
         )
         .await
@@ -882,6 +1005,7 @@ async fn finance_repository_scopes_persists_filters_and_recalculates_balances(po
                     page_size: 25,
                     sort_by: None,
                     sort_descending: false,
+                    tag: None,
                 },
             )
             .await
@@ -946,6 +1070,7 @@ async fn recurring_occurrences_are_recorded_or_skipped_and_advance_once(pool: Pg
                 occurred_on: due,
                 note: "Monthly rent".into(),
                 transfer_account_id: None,
+                tags: Vec::new(),
             },
             RecurrenceFrequency::Monthly,
         )
@@ -967,6 +1092,7 @@ async fn recurring_occurrences_are_recorded_or_skipped_and_advance_once(pool: Pg
                 occurred_on: due,
                 note: "Monthly rent updated".into(),
                 transfer_account_id: None,
+                tags: Vec::new(),
             },
             RecurrenceFrequency::Monthly,
         )
@@ -1109,6 +1235,7 @@ async fn entity_events_create_persistent_notifications_for_all_workspace_members
         occurred_on: NaiveDate::from_ymd_opt(2026, 11, 5).unwrap(),
         note: "Lunch".to_owned(),
         transfer_account_id: None,
+        tags: Vec::new(),
     };
     let transaction = finance
         .create_transaction(owner_id, &draft)
@@ -1249,6 +1376,7 @@ async fn foreign_currency_transactions_use_fixed_budget_conversion_and_preserve_
                 occurred_on: NaiveDate::from_ymd_opt(2026, 11, 9).unwrap(),
                 note: "Missing rate rejected".into(),
                 transfer_account_id: None,
+                tags: Vec::new(),
             },
         )
         .await
@@ -1268,6 +1396,7 @@ async fn foreign_currency_transactions_use_fixed_budget_conversion_and_preserve_
                     occurred_on: NaiveDate::from_ymd_opt(2026, 11, 9).unwrap(),
                     note: "Cross-currency transfer".into(),
                     transfer_account_id: Some(eur.id),
+                    tags: Vec::new(),
                 },
             )
             .await
@@ -1287,6 +1416,7 @@ async fn foreign_currency_transactions_use_fixed_budget_conversion_and_preserve_
                 occurred_on: NaiveDate::from_ymd_opt(2026, 11, 10).unwrap(),
                 note: "Foreign expense".into(),
                 transfer_account_id: None,
+                tags: Vec::new(),
             },
         )
         .await
@@ -1311,6 +1441,7 @@ async fn foreign_currency_transactions_use_fixed_budget_conversion_and_preserve_
                     occurred_on: NaiveDate::from_ymd_opt(2026, 11, 10).unwrap(),
                     note: " foreign expense ".into(),
                     transfer_account_id: None,
+                    tags: Vec::new(),
                 },
             )],
         )
@@ -1338,6 +1469,7 @@ async fn foreign_currency_transactions_use_fixed_budget_conversion_and_preserve_
                 occurred_on: NaiveDate::from_ymd_opt(2026, 11, 11).unwrap(),
                 note: "Rounded conversion".into(),
                 transfer_account_id: None,
+                tags: Vec::new(),
             },
         )
         .await
@@ -1354,6 +1486,7 @@ async fn foreign_currency_transactions_use_fixed_budget_conversion_and_preserve_
         occurred_on: NaiveDate::from_ymd_opt(2026, 11, 12).unwrap(),
         note: "Idempotency race".into(),
         transfer_account_id: None,
+        tags: Vec::new(),
     };
     let fingerprint = "a".repeat(64);
     let idempotency_key = Uuid::new_v4();
@@ -1503,6 +1636,7 @@ async fn recurring_foreign_currency_occurrences_keep_the_saved_conversion(pool: 
                 occurred_on: due,
                 note: "Foreign recurring bill".into(),
                 transfer_account_id: None,
+                tags: Vec::new(),
             },
             RecurrenceFrequency::Monthly,
         )
@@ -1520,6 +1654,236 @@ async fn recurring_foreign_currency_occurrences_keep_the_saved_conversion(pool: 
     assert_eq!(transaction.amount_minor, 10_000);
     assert_eq!(transaction.currency.code(), "USD");
     assert_eq!(transaction.budget_amount_minor, Some(10_800));
+}
+
+#[sqlx::test(migrations = "./migrations")]
+#[ignore = "requires PostgreSQL; run inside the Compose API container with --ignored"]
+async fn transaction_tags_persist_filter_and_remain_workspace_scoped(pool: PgPool) {
+    let repository = PostgresFinanceRepository::new(pool.clone());
+    let (user_id, _) = create_user_workspace(&pool, "tagged").await;
+    let (other_user_id, _) = create_user_workspace(&pool, "other-tagged").await;
+    let account = repository
+        .create_account(user_id, "Checking", &Currency::new("EUR").unwrap(), 0)
+        .await
+        .unwrap()
+        .unwrap();
+    let category = repository
+        .create_category(user_id, "Travel", crate_kind("expense"), "#225588", None)
+        .await
+        .unwrap()
+        .unwrap();
+    let date = NaiveDate::from_ymd_opt(2026, 11, 12).unwrap();
+    let draft = TransactionDraft {
+        account_id: account.id,
+        category_id: Some(category.id),
+        kind: TransactionKind::Expense,
+        amount_minor: 12_500,
+        budget_amount_minor: Some(12_500),
+        budget_exchange_rate_scaled: Some(100_000_000),
+        occurred_on: date,
+        note: "Train tickets".into(),
+        transfer_account_id: None,
+        tags: vec!["Holiday".into(), "Family".into()],
+    };
+    let created = repository
+        .create_transaction(user_id, &draft)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(created.tags, vec!["Family", "Holiday"]);
+    assert!(!created.reconciled);
+    assert!(
+        repository
+            .set_transactions_reconciled(user_id, &[created.id], true)
+            .await
+            .unwrap()
+    );
+
+    let filters = TransactionFilters {
+        month: NaiveDate::from_ymd_opt(2026, 11, 1).unwrap(),
+        query: None,
+        kind: None,
+        account_id: None,
+        category_id: None,
+        tag: Some("holiday".into()),
+        unclassified_only: false,
+        date_from: None,
+        date_to: None,
+        page: 1,
+        page_size: 25,
+        sort_by: None,
+        sort_descending: false,
+    };
+    let listed = repository
+        .list_transactions(user_id, &filters)
+        .await
+        .unwrap()
+        .unwrap()
+        .items
+        .remove(0);
+    assert_eq!(listed.tags, vec!["Family", "Holiday"]);
+    assert!(listed.reconciled);
+    assert_eq!(
+        repository
+            .list_transactions(other_user_id, &filters)
+            .await
+            .unwrap()
+            .unwrap()
+            .total,
+        0
+    );
+
+    let mut updated_draft = draft;
+    updated_draft.tags = vec![" Business ".into()];
+    let updated = repository
+        .update_transaction(user_id, created.id, &updated_draft)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(updated.tags, vec!["Business"]);
+    assert!(
+        !updated.reconciled,
+        "editing a transaction resets reconciliation"
+    );
+    assert_eq!(
+        repository
+            .list_transactions(user_id, &filters)
+            .await
+            .unwrap()
+            .unwrap()
+            .total,
+        0
+    );
+    let mut business_filter = filters;
+    business_filter.tag = Some("business".into());
+    assert_eq!(
+        repository
+            .list_transactions(user_id, &business_filter)
+            .await
+            .unwrap()
+            .unwrap()
+            .items[0]
+            .id,
+        created.id
+    );
+}
+
+#[sqlx::test(migrations = "./migrations")]
+#[ignore = "requires PostgreSQL; run inside the Compose API container with --ignored"]
+async fn financial_alert_settings_persist_and_remain_workspace_scoped(pool: PgPool) {
+    use boilerplate_budgets::domain::finance::{AccountBalanceThreshold, FinancialAlertSettings};
+
+    let repository = PostgresFinanceRepository::new(pool.clone());
+    let (user_id, _) = create_user_workspace(&pool, "alert-settings").await;
+    let (other_user_id, _) = create_user_workspace(&pool, "other-alert-settings").await;
+    let account = repository
+        .create_account(user_id, "Checking", &Currency::new("EUR").unwrap(), 0)
+        .await
+        .unwrap()
+        .unwrap();
+    let settings = FinancialAlertSettings {
+        budget_warning_percent: 75,
+        account_balance_thresholds: vec![AccountBalanceThreshold {
+            account_id: account.id,
+            threshold_minor: 25_000,
+        }],
+    };
+
+    assert!(
+        repository
+            .save_financial_alert_settings(user_id, &settings)
+            .await
+            .unwrap()
+    );
+    assert_eq!(
+        repository.financial_alert_settings(user_id).await.unwrap(),
+        settings
+    );
+    assert_eq!(
+        repository
+            .financial_alert_settings(other_user_id)
+            .await
+            .unwrap(),
+        FinancialAlertSettings {
+            budget_warning_percent: 80,
+            account_balance_thresholds: Vec::new(),
+        }
+    );
+    assert!(
+        !repository
+            .save_financial_alert_settings(
+                other_user_id,
+                &FinancialAlertSettings {
+                    budget_warning_percent: 90,
+                    account_balance_thresholds: vec![AccountBalanceThreshold {
+                        account_id: account.id,
+                        threshold_minor: 0,
+                    }],
+                },
+            )
+            .await
+            .unwrap()
+    );
+    assert_eq!(
+        repository
+            .financial_alert_settings(other_user_id)
+            .await
+            .unwrap()
+            .budget_warning_percent,
+        80
+    );
+}
+
+#[sqlx::test(migrations = "./migrations")]
+#[ignore = "requires PostgreSQL; run inside the Compose API container with --ignored"]
+async fn debt_records_and_plans_remain_workspace_scoped(pool: PgPool) {
+    let repository = PostgresFinanceRepository::new(pool.clone());
+    let (user_id, _) = create_user_workspace(&pool, "debts").await;
+    let (other_user_id, _) = create_user_workspace(&pool, "other-debts").await;
+    let debt = repository
+        .save_debt(
+            user_id,
+            None,
+            &DebtDraft {
+                name: "Card".into(),
+                balance_minor: 125_000,
+                monthly_rate_basis_points: 175,
+                minimum_payment_minor: 5_000,
+                due_date: Some(NaiveDate::from_ymd_opt(2027, 1, 15).unwrap()),
+            },
+        )
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(debt.balance_minor, 125_000);
+    assert_eq!(debt.monthly_rate_basis_points, 175);
+    assert_eq!(debt.currency.code(), "EUR");
+    assert_eq!(repository.list_debts(other_user_id).await.unwrap().len(), 0);
+
+    let updated = repository
+        .save_debt(
+            user_id,
+            Some(debt.id),
+            &DebtDraft {
+                name: "Card".into(),
+                balance_minor: 100_000,
+                monthly_rate_basis_points: 175,
+                minimum_payment_minor: 5_000,
+                due_date: None,
+            },
+        )
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(updated.balance_minor, 100_000);
+    assert_eq!(updated.due_date, None);
+    assert!(
+        !repository
+            .delete_debt(other_user_id, debt.id)
+            .await
+            .unwrap()
+    );
+    assert_eq!(repository.list_debts(user_id).await.unwrap().len(), 1);
 }
 
 fn crate_kind(kind: &str) -> boilerplate_budgets::domain::finance::CategoryKind {

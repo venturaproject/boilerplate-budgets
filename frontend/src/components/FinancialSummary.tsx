@@ -1,15 +1,17 @@
 import { useMemo, useState } from "react";
 import { useMutation, useQueries, useQuery, useQueryClient } from "@tanstack/react-query";
 import { AlertTriangle, CircleCheck, Pencil, Plus, Trash2, X } from "lucide-react";
-import type { BudgetPlanLine, SavingsGoal } from "../types";
+import type { BudgetPlanLine, Debt, DebtPlan, FinancialAlertSettings, SavingsGoal } from "../types";
 import { useI18n } from "../i18n";
 import { formatMinorUnits, parseMinorUnits } from "../lib/money";
 import { financeApi } from "../services/finance-api";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "./ui/card";
 import { Button } from "./ui/button";
+import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "./ui/table";
 import { Input } from "./ui/input";
 import { Label } from "./ui/label";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "./ui/select";
+import { FinanceDatePicker } from "./FinanceDatePicker";
 import { ExpenseDonutChart, MonthlyBarChart } from "./FinanceCharts";
 import "../financial-summary.css";
 
@@ -54,10 +56,79 @@ export function FinancialSummary({
       staleTime: 60_000,
     })),
   });
+  const plannedMonths = useMemo(() => Array.from({ length: 6 }, (_, index) => {
+    const date = new Date(month.getFullYear(), month.getMonth() + index, 1);
+    return {
+      key: `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, "0")}-01`,
+      date,
+    };
+  }), [currentMonth]);
+  const plannedQueries = useQueries({
+    queries: plannedMonths.map(({ key }) => ({
+      queryKey: ["finance-month", key],
+      queryFn: ({ signal }) => financeApi.month(key, signal),
+      enabled: Boolean(accountId),
+      staleTime: 60_000,
+    })),
+  });
   const savingsGoalsQuery = useQuery({
     queryKey: ["savings-goals"],
     queryFn: financeApi.savingsGoals,
   });
+  const debtsQuery = useQuery({ queryKey: ["financial-debts"], queryFn: financeApi.debts });
+  const [debtForm, setDebtForm] = useState<{ id?: string; name: string; balance: string; rate: string; minimum: string; due_date: string } | null>(null);
+  const [monthlyExtra, setMonthlyExtra] = useState("0");
+  const monthlyExtraMinor = parseMinorUnits(monthlyExtra);
+  const debtPlanQuery = useQuery({
+    queryKey: ["debt-plan", monthlyExtra],
+    queryFn: ({ signal }) => financeApi.debtPlan(monthlyExtraMinor ?? 0, signal),
+    enabled: monthlyExtraMinor !== null && monthlyExtraMinor >= 0,
+  });
+  const saveDebt = useMutation({
+    mutationFn: async () => {
+      if (!debtForm) throw new Error("Debt form is closed");
+      const balance_minor = parseMinorUnits(debtForm.balance);
+      const minimum_payment_minor = parseMinorUnits(debtForm.minimum);
+      const rate = Number(debtForm.rate);
+      if (balance_minor === null || balance_minor < 0 || minimum_payment_minor === null || minimum_payment_minor < 0 || !Number.isFinite(rate) || rate < 0 || rate > 100) throw new Error("invalid_debt_input");
+      const input = {
+        name: debtForm.name.trim(),
+        balance_minor,
+        monthly_rate_basis_points: Math.round(rate * 100),
+        minimum_payment_minor,
+        due_date: debtForm.due_date || null,
+      };
+      return financeApi.saveDebt(input, debtForm.id);
+    },
+    onSuccess: async () => {
+      setDebtForm(null);
+      await queryClient.invalidateQueries({ queryKey: ["financial-debts"] });
+      await queryClient.invalidateQueries({ queryKey: ["debt-plan"] });
+    },
+  });
+  const deleteDebt = useMutation({
+    mutationFn: financeApi.deleteDebt,
+    onSuccess: async () => {
+      await queryClient.invalidateQueries({ queryKey: ["financial-debts"] });
+      await queryClient.invalidateQueries({ queryKey: ["debt-plan"] });
+    },
+  });
+  const financialAccountsQuery = useQuery({
+    queryKey: ["finance-accounts"],
+    queryFn: financeApi.accounts,
+  });
+  const alertSettingsQuery = useQuery({
+    queryKey: ["financial-alert-settings"],
+    queryFn: financeApi.financialAlertSettings,
+  });
+  const financialAlertsQuery = useQuery({
+    queryKey: ["financial-alerts", currentMonth],
+    queryFn: ({ signal }) => financeApi.financialAlerts(currentMonth, signal),
+  });
+  const [alertSettingsForm, setAlertSettingsForm] = useState<{
+    budget_warning_percent: string;
+    account_balance_thresholds: Record<string, string>;
+  } | null>(null);
   const [goalForm, setGoalForm] = useState<{ id?: string; name: string; category_id: string; target: string; target_date: string } | null>(null);
   const saveGoal = useMutation({
     mutationFn: async () => {
@@ -82,6 +153,26 @@ export function FinancialSummary({
   const deleteGoal = useMutation({
     mutationFn: financeApi.deleteSavingsGoal,
     onSuccess: () => queryClient.invalidateQueries({ queryKey: ["savings-goals"] }),
+  });
+  const saveAlertSettings = useMutation({
+    mutationFn: async () => {
+      if (!alertSettingsForm) throw new Error("Alert settings form is closed");
+      const percent = Number(alertSettingsForm.budget_warning_percent);
+      if (!Number.isInteger(percent) || percent < 1 || percent > 100) throw new Error("invalid_alert_settings");
+      const account_balance_thresholds: FinancialAlertSettings["account_balance_thresholds"] = [];
+      for (const [account_id, value] of Object.entries(alertSettingsForm.account_balance_thresholds)) {
+        if (!value.trim()) continue;
+        const threshold_minor = parseMinorUnits(value);
+        if (threshold_minor === null) throw new Error("invalid_alert_settings");
+        account_balance_thresholds.push({ account_id, threshold_minor });
+      }
+      return financeApi.saveFinancialAlertSettings({ budget_warning_percent: percent, account_balance_thresholds });
+    },
+    onSuccess: async () => {
+      setAlertSettingsForm(null);
+      await queryClient.invalidateQueries({ queryKey: ["financial-alert-settings"] });
+      await queryClient.invalidateQueries({ queryKey: ["financial-alerts"] });
+    },
   });
 
   const money = useMemo(() => new Intl.NumberFormat(locale, {
@@ -131,34 +222,73 @@ export function FinancialSummary({
     !savingsGoals.some((goal) => goal.category_id === category.id && goal.id !== goalForm?.id),
   );
   const balance = incomeMinor - expenseMinor;
-  const budgetAlerts = categories
-    .map(({ category, carryover_minor, planned_minor, spent_minor }) => {
-      const effectivePlan = carryover_minor + planned_minor;
-      const progress = effectivePlan > 0 ? spent_minor / effectivePlan : 0;
-      return { name: category.name, color: category.color, planned_minor: effectivePlan, spent_minor, progress };
-    })
-    .filter((item) => item.planned_minor > 0 && item.progress >= 0.8)
-    .sort((a, b) => b.progress - a.progress);
+  const budgetAlerts = financialAlertsQuery.data?.budget_alerts ?? [];
+  const lowBalanceAlerts = financialAlertsQuery.data?.low_balance_alerts ?? [];
+  const alertSettingsError = saveAlertSettings.error instanceof Error
+    && saveAlertSettings.error.message === "invalid_alert_settings"
+    ? t("invalidAlertSettings")
+    : t("alertSettingsError");
 
   return (
     <section className="bo-financial-summary grid gap-5 xl:grid-cols-[minmax(0,1.6fr)_minmax(18rem,1fr)]" aria-label={t("financialSummary")}>
       <Card className="min-w-0 xl:col-span-2">
-        <CardHeader className="pb-3">
-          <CardTitle className="text-base">{t("budgetAlerts")}</CardTitle>
-          <CardDescription>{t("budgetAlertsDescription")}</CardDescription>
+        <CardHeader className="flex-row items-start justify-between gap-3 pb-3">
+          <div className="grid gap-1.5">
+            <CardTitle className="text-base">{t("budgetAlerts")}</CardTitle>
+            <CardDescription>{t("budgetAlertsDescription")}</CardDescription>
+          </div>
+          <Button type="button" variant="outline" size="sm" disabled={alertSettingsQuery.isPending || alertSettingsQuery.isError || financialAccountsQuery.isPending || financialAccountsQuery.isError} onClick={() => {
+              const current = alertSettingsQuery.data ?? { budget_warning_percent: 80, account_balance_thresholds: [] };
+            setAlertSettingsForm({
+              budget_warning_percent: String(current.budget_warning_percent),
+              account_balance_thresholds: Object.fromEntries(current.account_balance_thresholds.map((item) => [item.account_id, formatMinorUnits(item.threshold_minor)])),
+            });
+            saveAlertSettings.reset();
+          }}><Pencil />{t("configureFinancialAlerts")}</Button>
         </CardHeader>
-        <CardContent>
-          {budgetAlerts.length ? (
+        <CardContent className="grid gap-4">
+          {alertSettingsForm && (
+            <form className="grid gap-4 rounded-lg border border-zinc-200 p-4" onSubmit={(event) => {
+              event.preventDefault();
+              saveAlertSettings.mutate();
+            }}>
+              <div className="grid gap-2 sm:max-w-xs">
+                <Label htmlFor="budget-warning-percent">{t("budgetWarningThreshold")}</Label>
+                <Input id="budget-warning-percent" type="number" min={1} max={100} step={1} required value={alertSettingsForm.budget_warning_percent} onChange={(event) => setAlertSettingsForm({ ...alertSettingsForm, budget_warning_percent: event.target.value })} />
+              </div>
+              <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-3">
+                {(financialAccountsQuery.data ?? []).map((account) => (
+                  <div className="grid gap-2" key={account.id}>
+                    <Label htmlFor={`balance-threshold-${account.id}`}>{t("lowBalanceThreshold")} · {account.name} ({account.currency})</Label>
+                    <Input id={`balance-threshold-${account.id}`} inputMode="decimal" placeholder={t("disableBalanceAlert")} value={alertSettingsForm.account_balance_thresholds[account.id] ?? ""} onChange={(event) => setAlertSettingsForm({
+                      ...alertSettingsForm,
+                      account_balance_thresholds: { ...alertSettingsForm.account_balance_thresholds, [account.id]: event.target.value },
+                    })} />
+                  </div>
+                ))}
+              </div>
+              {saveAlertSettings.isError && <p role="alert" className="text-sm text-rose-700">{alertSettingsError}</p>}
+              <div className="flex justify-end gap-2">
+                <Button type="button" variant="ghost" onClick={() => setAlertSettingsForm(null)}>{t("cancel")}</Button>
+                <Button type="submit" disabled={saveAlertSettings.isPending}>{t("saveAlertSettings")}</Button>
+              </div>
+            </form>
+          )}
+          {alertSettingsQuery.isError && <p role="alert" className="text-sm text-rose-700">{t("alertSettingsError")}</p>}
+          {financialAlertsQuery.isError && <p role="alert" className="text-sm text-rose-700">{t("alertSettingsError")}</p>}
+          {financialAlertsQuery.isPending ? (
+            <p role="status" className="text-sm text-zinc-500">{t("loadingReport")}</p>
+          ) : financialAlertsQuery.isError ? null : budgetAlerts.length || lowBalanceAlerts.length ? (
             <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-3">
               {budgetAlerts.slice(0, 6).map((item) => {
-                const exceeded = item.progress > 1;
-                const percent = Math.round(item.progress * 100);
+                const exceeded = item.percent_used > 100;
+                const percent = item.percent_used;
                 return (
-                  <div key={item.name} className={`rounded-lg border p-3 ${exceeded ? "border-rose-200 bg-rose-50/60" : "border-amber-200 bg-amber-50/60"}`}>
+                  <div key={item.category_id} className={`rounded-lg border p-3 ${exceeded ? "border-rose-200 bg-rose-50/60" : "border-amber-200 bg-amber-50/60"}`}>
                     <div className="flex items-start justify-between gap-3">
                       <div className="flex min-w-0 items-center gap-2">
                         <i className="size-2.5 shrink-0 rounded-full" style={{ backgroundColor: item.color }} />
-                        <span className="truncate text-sm font-medium text-zinc-800">{item.name}</span>
+                         <span className="truncate text-sm font-medium text-zinc-800">{item.category_name}</span>
                       </div>
                       <span className={`flex shrink-0 items-center gap-1 text-xs font-semibold ${exceeded ? "text-rose-700" : "text-amber-700"}`}>
                         <AlertTriangle className="size-3.5" />
@@ -172,6 +302,16 @@ export function FinancialSummary({
                     <div className="mt-2 h-1.5 overflow-hidden rounded-full bg-white/80">
                       <div className={`h-full rounded-full ${exceeded ? "bg-rose-500" : "bg-amber-500"}`} style={{ width: `${Math.min(100, percent)}%` }} />
                     </div>
+                  </div>
+                );
+              })}
+              {lowBalanceAlerts.map((account) => {
+                const money = (amount: number) => new Intl.NumberFormat(locale, { style: "currency", currency: account.currency }).format(amount / 100);
+                return (
+                  <div key={account.account_id} className="grid gap-2 rounded-lg border border-rose-200 bg-rose-50/60 p-3">
+                    <span className="flex items-center gap-1 text-xs font-semibold text-rose-700"><AlertTriangle className="size-3.5" />{t("lowBalanceWarning")}</span>
+                    <span className="text-sm font-medium text-zinc-800">{account.account_name}</span>
+                    <span className="text-xs text-zinc-600">{t("accountBalance")}: {money(account.balance_minor)} · {t("lowBalanceThreshold")}: {money(account.threshold_minor)}</span>
                   </div>
                 );
               })}
@@ -268,6 +408,87 @@ export function FinancialSummary({
                 </div>}
         </CardContent>
       </Card>}
+      <Card className="min-w-0 overflow-hidden xl:col-span-2">
+        <CardHeader className="border-b border-zinc-100 bg-zinc-50/50 px-5 py-4 sm:px-6">
+          <CardTitle className="text-base">{t("multiMonthPlan")}</CardTitle>
+          <CardDescription>{t("multiMonthPlanDescription")}</CardDescription>
+        </CardHeader>
+        <CardContent className="p-0">
+          {plannedQueries.some((query) => query.isError)
+            ? <p className="m-5 rounded-md border border-rose-200 bg-rose-50 px-3 py-2 text-sm text-rose-700" role="alert">{t("multiMonthPlanLoadError")}</p>
+            : <div className="p-2 sm:p-3">
+              <Table className="min-w-[600px]">
+                <TableHeader>
+                  <TableRow className="border-zinc-100 hover:bg-transparent">
+                    <TableHead className="h-10 pl-4">{t("month")}</TableHead>
+                    <TableHead className="h-10 text-right">{t("incomeType")}</TableHead>
+                    <TableHead className="h-10 text-right">{t("savingsType")}</TableHead>
+                    <TableHead className="h-10 pr-4 text-right">{t("expenseType")}</TableHead>
+                  </TableRow>
+                </TableHeader>
+                <TableBody>{plannedMonths.map(({ date }, index) => {
+                  const overview = plannedQueries[index]?.data;
+                  const totals = (overview?.categories ?? []).reduce((result, line) => {
+                    result[line.category.kind] += line.planned_minor;
+                    return result;
+                  }, { income: 0, expense: 0, savings: 0 });
+                  const isSelectedMonth = date.getFullYear() === month.getFullYear() && date.getMonth() === month.getMonth();
+                  return <TableRow key={date.toISOString()} className={isSelectedMonth ? "bg-zinc-50/70 hover:bg-zinc-50" : ""}>
+                    <TableCell className="pl-4 font-medium text-zinc-800">{new Intl.DateTimeFormat(locale, { month: "long", year: "numeric" }).format(date)}{isSelectedMonth && <span className="ml-2 rounded-full bg-white px-2 py-0.5 text-[10px] font-medium text-zinc-500 ring-1 ring-zinc-200">{t("currentMonth")}</span>}</TableCell>
+                    <TableCell className="text-right font-medium tabular-nums text-zinc-700">{overview ? formatMoney(totals.income) : <span className="text-zinc-300">—</span>}</TableCell>
+                    <TableCell className="text-right font-medium tabular-nums text-zinc-700">{overview ? formatMoney(totals.savings) : <span className="text-zinc-300">—</span>}</TableCell>
+                    <TableCell className="pr-4 text-right font-medium tabular-nums text-zinc-700">{overview ? formatMoney(totals.expense) : <span className="text-zinc-300">—</span>}</TableCell>
+                  </TableRow>;
+                })}</TableBody>
+              </Table>
+              {plannedQueries.some((query) => query.isPending) && <p className="px-3 pb-2 pt-1 text-xs text-zinc-400">{t("loading")}</p>}
+            </div>}
+        </CardContent>
+      </Card>
+      <Card className="min-w-0 xl:col-span-2">
+        <CardHeader className="flex-row items-start justify-between gap-3 border-b border-zinc-100 bg-zinc-50/50 px-5 py-4 sm:px-6">
+          <div><CardTitle className="text-base">{t("debtPlanning")}</CardTitle><CardDescription>{t("debtPlanningDescription")}</CardDescription></div>
+          {!debtForm && <Button type="button" size="sm" variant="outline" onClick={() => setDebtForm({ name: "", balance: "", rate: "0", minimum: "", due_date: "" })}><Plus />{t("addDebt")}</Button>}
+        </CardHeader>
+        <CardContent className="grid gap-5 p-5 sm:p-6">
+          {debtForm && <form className="grid gap-4 rounded-xl border border-zinc-200 bg-white p-4 shadow-sm sm:grid-cols-2 lg:grid-cols-3" onSubmit={(event) => { event.preventDefault(); saveDebt.mutate(); }}>
+            <div className="grid gap-2"><Label htmlFor="debt-name">{t("debtName")}</Label><Input id="debt-name" required maxLength={100} value={debtForm.name} onChange={(event) => setDebtForm({ ...debtForm, name: event.target.value })} /></div>
+            <div className="grid gap-2"><Label htmlFor="debt-balance">{t("debtBalance")}</Label><Input id="debt-balance" type="number" required min="0" step="0.01" value={debtForm.balance} onChange={(event) => setDebtForm({ ...debtForm, balance: event.target.value })} /></div>
+            <div className="grid gap-2"><Label htmlFor="debt-rate">{t("monthlyInterestPercent")}</Label><Input id="debt-rate" type="number" required min="0" max="100" step="0.01" value={debtForm.rate} onChange={(event) => setDebtForm({ ...debtForm, rate: event.target.value })} /></div>
+            <div className="grid gap-2"><Label htmlFor="debt-minimum">{t("debtMinimumPayment")}</Label><Input id="debt-minimum" type="number" required min="0" step="0.01" value={debtForm.minimum} onChange={(event) => setDebtForm({ ...debtForm, minimum: event.target.value })} /></div>
+            <div className="grid gap-2"><Label htmlFor="debt-due-date">{t("debtDueDate")}</Label><FinanceDatePicker id="debt-due-date" label={t("debtDueDate")} value={debtForm.due_date} onChange={(due_date) => setDebtForm({ ...debtForm, due_date })} /></div>
+            {(saveDebt.isError || saveDebt.error) && <p className="text-sm text-rose-700 sm:col-span-2 lg:col-span-3" role="alert">{t(saveDebt.error instanceof Error && saveDebt.error.message === "invalid_debt_input" ? "invalidDebtInput" : "debtSaveError")}</p>}
+            <div className="flex justify-end gap-2 sm:col-span-2 lg:col-span-3"><Button type="button" variant="outline" onClick={() => { setDebtForm(null); saveDebt.reset(); }}><X />{t("cancel")}</Button><Button type="submit" disabled={saveDebt.isPending}><CircleCheck />{t("save")}</Button></div>
+          </form>}
+          {debtsQuery.isError && <p className="text-sm text-rose-700" role="alert">{t("debtLoadError")}</p>}
+          {debtsQuery.data && debtsQuery.data.length > 0 && <div className="overflow-hidden rounded-xl border border-zinc-200">
+            <div className="flex flex-wrap items-center justify-between gap-3 border-b border-zinc-100 bg-zinc-50/70 px-4 py-3">
+              <div><p className="text-sm font-semibold text-zinc-900">{t("debtAccounts")}</p><p className="text-xs text-zinc-500">{t("debtCount").replace("{count}", String(debtsQuery.data.length))}</p></div>
+              <div className="text-right"><p className="text-[11px] font-medium uppercase tracking-wide text-zinc-500">{t("totalDebt")}</p><p className="text-base font-semibold tabular-nums text-zinc-900">{formatMoney(debtsQuery.data.reduce((total, debt) => total + debt.balance_minor, 0))}</p></div>
+            </div>
+            <div className="divide-y divide-zinc-100">
+              {debtsQuery.data.map((debt: Debt) => <article key={debt.id} className="flex flex-wrap items-center justify-between gap-3 px-4 py-3 transition-colors hover:bg-zinc-50/70">
+                <div className="min-w-0"><p className="truncate text-sm font-medium text-zinc-900">{debt.name}</p><p className="mt-1 text-xs text-zinc-500">{t("monthlyInterestPercent")}: {(debt.monthly_rate_basis_points / 100).toFixed(2)}% <span className="px-1 text-zinc-300">·</span> {t("debtMinimumPayment")}: {formatMoney(debt.minimum_payment_minor)}{debt.due_date && <><span className="px-1 text-zinc-300">·</span>{new Intl.DateTimeFormat(locale, { dateStyle: "medium" }).format(new Date(`${debt.due_date}T12:00:00`))}</>}</p></div>
+                <div className="flex items-center gap-3"><p className="text-sm font-semibold tabular-nums text-zinc-900">{formatMoney(debt.balance_minor)}</p><div className="flex gap-1"><Button type="button" variant="ghost" size="icon" aria-label={`${t("edit")} ${debt.name}`} onClick={() => setDebtForm({ id: debt.id, name: debt.name, balance: formatMinorUnits(debt.balance_minor), rate: String(debt.monthly_rate_basis_points / 100), minimum: formatMinorUnits(debt.minimum_payment_minor), due_date: debt.due_date ?? "" })}><Pencil /></Button><Button type="button" variant="ghost" size="icon" aria-label={`${t("delete")} ${debt.name}`} disabled={deleteDebt.isPending} onClick={() => { if (window.confirm(t("confirmDeleteDebt").replace("{name}", debt.name))) deleteDebt.mutate(debt.id); }}><Trash2 /></Button></div></div>
+              </article>)}
+            </div>
+          </div>}
+          {debtsQuery.isSuccess && debtsQuery.data.length === 0 && <p className="rounded-lg bg-zinc-50 px-3 py-4 text-sm text-zinc-500">{t("noDebts")}</p>}
+          {debtsQuery.data && debtsQuery.data.length > 0 && <div className="grid gap-4 rounded-xl border border-zinc-200 bg-zinc-50/60 p-4">
+            <div className="grid gap-2 sm:max-w-xs"><Label htmlFor="debt-extra">{t("monthlyExtraPayment")}</Label><Input id="debt-extra" type="number" min="0" step="0.01" value={monthlyExtra} onChange={(event) => setMonthlyExtra(event.target.value)} />{(monthlyExtraMinor === null || monthlyExtraMinor < 0) && <p className="text-sm text-rose-700" role="alert">{t("invalidMonthlyExtra")}</p>}</div>
+            <p className="text-xs leading-relaxed text-zinc-500">{t("debtPlanAssumptions")}</p>
+            <div className="grid gap-3 md:grid-cols-3">
+              {debtPlanQuery.data?.scenarios.map((scenario: DebtPlan["scenarios"][number]) => <article key={scenario.strategy} className="grid content-start gap-3 rounded-lg border border-zinc-200 bg-white p-4 shadow-sm">
+                <p className="text-xs font-semibold uppercase tracking-wide text-zinc-500">{t(scenario.strategy === "minimum_only" ? "strategyMinimum" : scenario.strategy === "highest_rate_first" ? "strategyHighestRate" : "strategyLowestBalance")}</p>
+                <p className="text-lg font-semibold leading-tight text-zinc-900">{scenario.debt_free_months === null ? t("notPaidOffInHorizon") : t("monthsToDebtFree").replace("{months}", String(scenario.debt_free_months))}</p>
+                <div className="border-t border-zinc-100 pt-2"><p className="text-[11px] text-zinc-500">{t("projectedInterest")}</p><p className="text-sm font-semibold tabular-nums text-zinc-800">{formatMoney(scenario.total_interest_minor)}</p></div>
+              </article>)}
+            </div>
+            {debtPlanQuery.isError && <p className="text-sm text-rose-700" role="alert">{t("debtPlanError")}</p>}
+          </div>}
+          <p className="text-xs text-zinc-500">{t("debtPlanDisclaimer")}</p>
+        </CardContent>
+      </Card>
       <Card className="min-w-0">
         <CardHeader className="pb-2">
           <CardTitle className="text-base">{t("monthlyTrend")}</CardTitle>

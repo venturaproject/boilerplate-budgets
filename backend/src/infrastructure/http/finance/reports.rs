@@ -107,3 +107,78 @@ pub(in crate::infrastructure::http) async fn delete_savings_goal(
         .map_err(FinanceApiError::Finance)?;
     Ok(StatusCode::NO_CONTENT)
 }
+
+pub(in crate::infrastructure::http) async fn list_debts(
+    State(state): State<HttpState>,
+    headers: HeaderMap,
+) -> Result<Json<Vec<DebtResponse>>, FinanceApiError> {
+    let user_id = finance_user(&state, &headers, "accounts:read").await?;
+    state
+        .finance
+        .debts(user_id)
+        .await
+        .map(|debts| Json(debts.into_iter().map(DebtResponse::from).collect()))
+        .map_err(FinanceApiError::Finance)
+}
+
+pub(in crate::infrastructure::http) async fn save_debt(
+    State(state): State<HttpState>,
+    headers: HeaderMap,
+    id: Option<Path<Uuid>>,
+    Json(input): Json<SaveDebtInput>,
+) -> Result<(StatusCode, Json<DebtResponse>), FinanceApiError> {
+    let user_id = finance_user(&state, &headers, "accounts:write").await?;
+    let creating = id.is_none();
+    let debt = state
+        .finance
+        .save_debt(
+            user_id,
+            id.map(|Path(id)| id),
+            DebtDraft {
+                name: input.name,
+                balance_minor: input.balance_minor,
+                monthly_rate_basis_points: input.monthly_rate_basis_points,
+                minimum_payment_minor: input.minimum_payment_minor,
+                due_date: input.due_date,
+            },
+        )
+        .await
+        .map_err(FinanceApiError::Finance)?;
+    Ok((
+        if creating {
+            StatusCode::CREATED
+        } else {
+            StatusCode::OK
+        },
+        Json(DebtResponse::from(debt)),
+    ))
+}
+
+pub(in crate::infrastructure::http) async fn delete_debt(
+    State(state): State<HttpState>,
+    headers: HeaderMap,
+    Path(id): Path<Uuid>,
+) -> Result<StatusCode, FinanceApiError> {
+    let user_id = finance_user(&state, &headers, "accounts:write").await?;
+    state
+        .finance
+        .delete_debt(user_id, id)
+        .await
+        .map_err(FinanceApiError::Finance)?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+pub(in crate::infrastructure::http) async fn get_debt_plan(
+    State(state): State<HttpState>,
+    headers: HeaderMap,
+    axum::extract::Query(query): axum::extract::Query<DebtPlanQuery>,
+) -> Result<Json<DebtPlanResponse>, FinanceApiError> {
+    let user_id = finance_user(&state, &headers, "accounts:read").await?;
+    state
+        .finance
+        .debt_plan(user_id, query.monthly_extra_minor)
+        .await
+        .map(DebtPlanResponse::from)
+        .map(Json)
+        .map_err(FinanceApiError::Finance)
+}

@@ -1,11 +1,12 @@
 import { Activity, Archive, ArrowDown, ArrowDownLeft, ArrowLeft, ArrowUp, ArrowUpDown, ArrowUpRight, CalendarDays, ChevronDown, ChevronLeft, ChevronRight, ChevronsLeft, ChevronsRight, CircleHelp, Copy, Download, EllipsisVertical, ListFilter, LogOut, Pencil, Plus, Search, Settings, Trash2, Wallet, X } from "lucide-react";
 import { flexRender, getCoreRowModel, getPaginationRowModel, getSortedRowModel, useReactTable, type ColumnDef, type RowSelectionState, type SortingState } from "@tanstack/react-table";
-import { keepPreviousData, useQuery } from "@tanstack/react-query";
-import { lazy, Suspense, useCallback, useEffect, useMemo, useState } from "react";
+import { keepPreviousData, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { lazy, Suspense, useCallback, useEffect, useMemo, useState, type FormEvent } from "react";
 import type { DateRange } from "react-day-picker";
 import type { Account, BudgetCategory, BudgetPlanLine, FinancialAccount, FinancialTransaction, RecurringTransaction, TransactionFilters } from "../types";
 import { useI18n, type MessageKey } from "../i18n";
 import { financeApi } from "../services/finance-api";
+import { toast } from "sonner";
 import { LanguageSwitcher } from "./LanguageSwitcher";
 import { SidebarToggle, usePersistentSidebar } from "./SidebarControls";
 import { Button } from "./ui/button";
@@ -98,6 +99,21 @@ export function BudgetWorkspace({ account, categories, recurringTransactions, ac
   const [copyPlanOpen, setCopyPlanOpen] = useState(false);
   const [copyPlanError, setCopyPlanError] = useState("");
   const [copyPlanSaving, setCopyPlanSaving] = useState(false);
+  const [ruleMatchText, setRuleMatchText] = useState("");
+  const [ruleKind, setRuleKind] = useState<"income" | "expense">("expense");
+  const [ruleCategoryId, setRuleCategoryId] = useState("");
+  const [editingRuleId, setEditingRuleId] = useState<string | null>(null);
+  const queryClient = useQueryClient();
+  const reconcileTransactions = useMutation({
+    mutationFn: ({ ids, reconciled }: { ids: string[]; reconciled: boolean }) =>
+      financeApi.setTransactionsReconciled(ids, reconciled),
+    onSuccess: async (_, variables) => {
+      await queryClient.invalidateQueries({ queryKey: ["finance-transactions"] });
+      setMovementRowSelection({});
+      toast.success(t(variables.reconciled ? "transactionsReconciled" : "transactionsUnreconciled"));
+    },
+    onError: () => toast.error(t("reconciliationSaveError")),
+  });
   const { collapsed, toggle } = usePersistentSidebar("budgets-user-sidebar-collapsed");
   const locale = language === "es" ? "es-ES" : "en-GB";
   const monthLabel = new Intl.DateTimeFormat(locale, { month: "long", year: "numeric" }).format(month);
@@ -112,6 +128,11 @@ export function BudgetWorkspace({ account, categories, recurringTransactions, ac
     queryFn: ({ signal }) => financeApi.transactions(monthStart, transactionFilters, signal),
     enabled: view === "all" || (view === "movements" && transactionSection === "transactions"),
     placeholderData: keepPreviousData,
+  });
+  const classificationRulesQuery = useQuery({
+    queryKey: ["finance-classification-rules"],
+    queryFn: financeApi.classificationRules,
+    enabled: transactionFilters.unclassified,
   });
   const selectedMovementIds = Object.entries(movementRowSelection)
     .filter(([, selected]) => selected)
@@ -128,7 +149,7 @@ export function BudgetWorkspace({ account, categories, recurringTransactions, ac
   const transactionTotal = movementQuery.data?.total ?? 0;
   const transactionPage = movementQuery.data?.page ?? transactionFilters.page;
   const transactionTotalPages = movementQuery.data?.total_pages ?? 0;
-  const advancedFilterCount = [transactionFilters.account_id, transactionFilters.category_id, transactionFilters.date_from, transactionFilters.date_to].filter(Boolean).length;
+  const advancedFilterCount = [transactionFilters.account_id, transactionFilters.category_id, transactionFilters.tag, transactionFilters.date_from, transactionFilters.date_to].filter(Boolean).length;
   const planned = categories.reduce((sum, item) => sum + item.planned_minor, 0);
   const carryoverTotal = categories.reduce((sum, item) => sum + item.carryover_minor, 0);
   const spent = categories.reduce((sum, item) => sum + item.spent_minor, 0);
@@ -153,6 +174,7 @@ export function BudgetWorkspace({ account, categories, recurringTransactions, ac
     transactionFilters.kind,
     transactionFilters.account_id,
     transactionFilters.category_id,
+    transactionFilters.tag,
     transactionFilters.unclassified,
     transactionFilters.date_from,
     transactionFilters.date_to,
@@ -186,13 +208,15 @@ export function BudgetWorkspace({ account, categories, recurringTransactions, ac
               ? <Badge variant="outline">{t("suggestion")}: {row.original.suggested_category_name}</Badge>
               : <span className="text-xs text-zinc-500">{transactionFilters.unclassified ? t("unclassified") : row.original.kind === "income" ? t("incomeType") : row.original.kind === "expense" ? t("expenseType") : t("transferType")}</span>}
           <span className="text-xs text-zinc-500 md:hidden">{row.original.account_name}{row.original.transfer_account_name ? ` → ${row.original.transfer_account_name}` : ""}</span>
-          <span className="grid gap-1 text-xs text-zinc-500 sm:hidden">
+           <span className="grid gap-1 text-xs text-zinc-500 sm:hidden">
             <span>{new Intl.DateTimeFormat(locale, { dateStyle: "medium" }).format(new Date(`${row.original.occurred_on}T12:00:00`))}</span>
             <span className={`whitespace-nowrap font-semibold tabular-nums ${row.original.kind === "income" ? "text-emerald-700" : row.original.kind === "expense" ? "text-red-700" : "text-zinc-700"}`}>
               {row.original.kind === "expense" ? "−" : row.original.kind === "income" ? "+" : "↔"}{formatMoney(row.original.amount_minor)}
             </span>
-          </span>
-        </div>
+           </span>
+            {(row.original.tags ?? []).length > 0 && <span className="flex flex-wrap gap-1">{(row.original.tags ?? []).map((tag) => <Badge key={tag} variant="secondary">{tag}</Badge>)}</span>}
+            <Badge variant={row.original.reconciled ? "secondary" : "outline"} className="w-fit text-[10px]">{t(row.original.reconciled ? "reconciled" : "unreconciled")}</Badge>
+         </div>
       ),
     },
     {
@@ -225,6 +249,10 @@ export function BudgetWorkspace({ account, categories, recurringTransactions, ac
         <DropdownMenu>
           <DropdownMenuTrigger asChild><Button type="button" variant="ghost" size="icon" className="size-8" aria-label={`${t("actions")} · ${row.original.note || t("movements")}`}><EllipsisVertical /></Button></DropdownMenuTrigger>
           <DropdownMenuContent align="end">
+            <DropdownMenuItem disabled={reconcileTransactions.isPending} onSelect={() => reconcileTransactions.mutate({ ids: [row.original.id], reconciled: !row.original.reconciled })}>
+              {t(row.original.reconciled ? "markUnreconciled" : "markReconciled")}
+            </DropdownMenuItem>
+            <DropdownMenuSeparator />
             {row.original.suggested_category_id && row.original.suggested_category_name && <DropdownMenuItem onSelect={() => onEditTransaction({
               ...row.original,
               category_id: row.original.suggested_category_id,
@@ -374,6 +402,54 @@ export function BudgetWorkspace({ account, categories, recurringTransactions, ac
       setCopyPlanSaving(false);
     }
   }
+  async function saveClassificationRule(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    try {
+      await financeApi.saveClassificationRule({
+        kind: ruleKind,
+        match_text: ruleMatchText,
+        category_id: ruleCategoryId,
+      }, editingRuleId ?? undefined);
+      await queryClient.invalidateQueries({ queryKey: ["finance-classification-rules"] });
+      await queryClient.invalidateQueries({ queryKey: ["finance-transactions"] });
+      setRuleMatchText("");
+      setRuleCategoryId("");
+      setEditingRuleId(null);
+      toast.success(t("classificationRuleSaved"));
+    } catch {
+      toast.error(t("classificationRuleSaveError"));
+    }
+  }
+  async function removeClassificationRule(id: string) {
+    if (!window.confirm(t("confirmDeleteClassificationRule"))) return;
+    try {
+      await financeApi.deleteClassificationRule(id);
+      await queryClient.invalidateQueries({ queryKey: ["finance-classification-rules"] });
+      await queryClient.invalidateQueries({ queryKey: ["finance-transactions"] });
+      if (editingRuleId === id) {
+        setEditingRuleId(null);
+        setRuleMatchText("");
+        setRuleCategoryId("");
+      }
+      toast.success(t("classificationRuleDeleted"));
+    } catch {
+      toast.error(t("classificationRuleSaveError"));
+    }
+  }
+  async function toggleClassificationRule(rule: NonNullable<typeof classificationRulesQuery.data>[number]) {
+    try {
+      await financeApi.saveClassificationRule({
+        kind: rule.kind,
+        match_text: rule.match_text,
+        category_id: rule.category_id,
+        enabled: !rule.enabled,
+      }, rule.id);
+      await queryClient.invalidateQueries({ queryKey: ["finance-classification-rules"] });
+      await queryClient.invalidateQueries({ queryKey: ["finance-transactions"] });
+    } catch {
+      toast.error(t("classificationRuleSaveError"));
+    }
+  }
 
   return <div className={`user-shell${embedded ? " embedded-finance-shell" : ""}`} data-sidebar-collapsed={collapsed}>
     {!embedded && <UserSidebar account={account} collapsed={collapsed} onToggle={toggle} onLogout={onLogout} view={view} onNavigateView={onNavigateView} />}
@@ -473,9 +549,51 @@ export function BudgetWorkspace({ account, categories, recurringTransactions, ac
                 <Button type="button" variant="outline" onClick={onImportTransactions}>{t("importCsv")}</Button>
                 <Button type="button" onClick={onAddTransaction}><Plus />{t("addMovement")}</Button>
               </div>
-            </CardHeader>
-            <CardContent className="grid gap-5 pt-5">
-              <div className="grid min-w-0 gap-3 sm:grid-cols-[minmax(0,1fr)_11rem_auto]">
+             </CardHeader>
+             <CardContent className="grid gap-5 pt-5">
+              {transactionFilters.unclassified && <section className="rounded-xl border border-indigo-200 bg-indigo-50/50 p-4">
+                <div className="mb-4">
+                  <h3 className="text-sm font-semibold">{t("classificationRules")}</h3>
+                  <p className="mt-1 text-xs text-zinc-600">{t("classificationRulesDescription")}</p>
+                </div>
+                <form className="grid gap-3 sm:grid-cols-2 lg:grid-cols-[1fr_10rem_1fr_auto]" onSubmit={(event) => void saveClassificationRule(event)}>
+                  <div className="grid gap-1.5">
+                    <Label htmlFor="classification-match">{t("classificationMatchText")}</Label>
+                    <Input id="classification-match" required maxLength={100} value={ruleMatchText} onChange={(event) => setRuleMatchText(event.target.value)} placeholder={t("classificationMatchPlaceholder")} />
+                  </div>
+                  <div className="grid gap-1.5">
+                    <Label htmlFor="classification-kind">{t("transactionType")}</Label>
+                    <Select value={ruleKind} onValueChange={(value) => { setRuleKind(value as "income" | "expense"); setRuleCategoryId(""); }}>
+                      <SelectTrigger id="classification-kind"><SelectValue /></SelectTrigger>
+                      <SelectContent><SelectItem value="expense">{t("expenseType")}</SelectItem><SelectItem value="income">{t("incomeType")}</SelectItem></SelectContent>
+                    </Select>
+                  </div>
+                  <div className="grid gap-1.5">
+                    <Label htmlFor="classification-category">{t("category")}</Label>
+                    <Select value={ruleCategoryId} onValueChange={setRuleCategoryId} required>
+                      <SelectTrigger id="classification-category"><SelectValue placeholder={t("selectCategory")} /></SelectTrigger>
+                      <SelectContent>{allCategories.filter((category) => !category.archived && (ruleKind === "income" ? category.kind === "income" : category.kind === "expense" || category.kind === "savings")).map((category) => <SelectItem key={category.id} value={category.id}>{category.name}</SelectItem>)}</SelectContent>
+                    </Select>
+                  </div>
+                  <div className="flex items-end gap-2">
+                    <Button type="submit" disabled={!ruleCategoryId}>{editingRuleId ? t("saveChanges") : t("addRule")}</Button>
+                    {editingRuleId && <Button type="button" variant="outline" onClick={() => { setEditingRuleId(null); setRuleMatchText(""); setRuleCategoryId(""); }}>{t("cancel")}</Button>}
+                  </div>
+                </form>
+                <div className="mt-4 grid gap-2">
+                  {classificationRulesQuery.isPending && <p className="text-sm text-zinc-500">{t("loading")}</p>}
+                  {classificationRulesQuery.data?.length === 0 && <p className="text-sm text-zinc-500">{t("noClassificationRules")}</p>}
+                  {classificationRulesQuery.data?.map((rule) => <div key={rule.id} className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-zinc-200 bg-white px-3 py-2 text-sm">
+                    <span><strong>“{rule.match_text}”</strong> · {rule.kind === "income" ? t("incomeType") : t("expenseType")} → {rule.category_name}{!rule.enabled && <Badge variant="muted" className="ml-2">{t("disabled")}</Badge>}</span>
+                    <div className="flex gap-2">
+                      <Button type="button" size="sm" variant="outline" onClick={() => { setEditingRuleId(rule.id); setRuleMatchText(rule.match_text); setRuleKind(rule.kind); setRuleCategoryId(rule.category_id); }}>{t("edit")}</Button>
+                      <Button type="button" size="sm" variant="outline" onClick={() => void toggleClassificationRule(rule)}>{rule.enabled ? t("disable") : t("enable")}</Button>
+                      <Button type="button" size="sm" variant="destructive" onClick={() => void removeClassificationRule(rule.id)}>{t("delete")}</Button>
+                    </div>
+                  </div>)}
+                </div>
+              </section>}
+               <div className="grid min-w-0 gap-3 sm:grid-cols-[minmax(0,1fr)_11rem_auto]">
                 <div className="relative min-w-0">
                   <Label className="sr-only" htmlFor="movement-search">{t("filterTransactions")}</Label>
                   <Search className="pointer-events-none absolute left-3 top-1/2 size-4 -translate-y-1/2 text-zinc-400" />
@@ -526,6 +644,10 @@ export function BudgetWorkspace({ account, categories, recurringTransactions, ac
                           </SelectContent>
                         </Select>
                       </div>
+                      <div className="grid gap-2">
+                        <Label htmlFor="movement-tag">{t("filterByTag")}</Label>
+                        <Input id="movement-tag" maxLength={32} value={transactionFilters.tag} onChange={(event) => onTransactionFiltersChange({ tag: event.target.value })} placeholder={t("transactionTagsPlaceholder")} />
+                      </div>
                       <div className="min-w-0">
                         <DateRangeFilter
                           range={transactionFilters.date_from || transactionFilters.date_to
@@ -548,7 +670,7 @@ export function BudgetWorkspace({ account, categories, recurringTransactions, ac
                       </div>
                     </div>
                     {advancedFilterCount > 0 && <div className="border-t border-zinc-200 p-2">
-                      <Button type="button" variant="ghost" size="sm" className="w-full text-zinc-500" onClick={() => onTransactionFiltersChange({ account_id: "", category_id: "", date_from: "", date_to: "" })}>
+                      <Button type="button" variant="ghost" size="sm" className="w-full text-zinc-500" onClick={() => onTransactionFiltersChange({ account_id: "", category_id: "", tag: "", date_from: "", date_to: "" })}>
                         <X />{t("clearFilters")}
                       </Button>
                     </div>}
@@ -566,6 +688,13 @@ export function BudgetWorkspace({ account, categories, recurringTransactions, ac
                     </Button>
                   </DropdownMenuTrigger>
                   <DropdownMenuContent align="end">
+                    <DropdownMenuItem disabled={reconcileTransactions.isPending} onSelect={() => reconcileTransactions.mutate({ ids: selectedMovementIds, reconciled: true })}>
+                      {t("markReconciled")}
+                    </DropdownMenuItem>
+                    <DropdownMenuItem disabled={reconcileTransactions.isPending} onSelect={() => reconcileTransactions.mutate({ ids: selectedMovementIds, reconciled: false })}>
+                      {t("markUnreconciled")}
+                    </DropdownMenuItem>
+                    <DropdownMenuSeparator />
                     <DropdownMenuItem disabled={exporting} onSelect={() => void exportFilteredTransactions(selectedMovementIds)}>
                       <Download />{t("exportSelected")}
                     </DropdownMenuItem>

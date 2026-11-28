@@ -13,6 +13,26 @@ services:
       timeout: 5s
       retries: 10
 
+  backup:
+    build:
+      context: .
+      dockerfile: infrastructure/backup/Dockerfile
+    environment:
+      PGHOST: postgres
+      PGPORT: 5432
+      PGDATABASE: ${POSTGRES_DB:-budgets}
+      PGUSER: ${POSTGRES_USER:-budgets}
+      PGPASSWORD: ${POSTGRES_PASSWORD:-change-this-local-password}
+      BACKUP_RETENTION_DAYS: ${BACKUP_RETENTION_DAYS:-30}
+      BACKUP_INTERVAL_HOURS: ${BACKUP_INTERVAL_HOURS:-24}
+      BACKUP_ONCE: ${BACKUP_ONCE:-0}
+    volumes:
+      - ${BACKUP_HOST_DIR:-./backups}:/backups
+    depends_on:
+      postgres:
+        condition: service_healthy
+    restart: unless-stopped
+
   api:
     build:
       context: ./backend

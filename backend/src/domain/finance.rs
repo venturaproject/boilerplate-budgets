@@ -64,6 +64,94 @@ pub struct BudgetPlanLine {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
+pub struct FinancialAlertSettings {
+    pub budget_warning_percent: u8,
+    pub account_balance_thresholds: Vec<AccountBalanceThreshold>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct AccountBalanceThreshold {
+    pub account_id: Uuid,
+    pub threshold_minor: i64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct FinancialAlertSnapshot {
+    pub budget_warning_percent: u8,
+    pub budget_alerts: Vec<BudgetThresholdAlert>,
+    pub low_balance_alerts: Vec<AccountBalanceAlert>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct BudgetThresholdAlert {
+    pub category_id: Uuid,
+    pub category_name: String,
+    pub color: String,
+    pub planned_minor: i64,
+    pub spent_minor: i64,
+    pub percent_used: u32,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct AccountBalanceAlert {
+    pub account_id: Uuid,
+    pub account_name: String,
+    pub currency: Currency,
+    pub balance_minor: i64,
+    pub threshold_minor: i64,
+}
+
+pub fn calculate_financial_alerts(
+    overview: &MonthOverview,
+    accounts: &[FinancialAccount],
+    settings: &FinancialAlertSettings,
+) -> Option<FinancialAlertSnapshot> {
+    let mut budget_alerts = Vec::new();
+    for line in &overview.categories {
+        let planned_minor = line.carryover_minor.checked_add(line.planned_minor)?;
+        if planned_minor <= 0
+            || i128::from(line.spent_minor) * 100
+                < i128::from(planned_minor) * i128::from(settings.budget_warning_percent)
+        {
+            continue;
+        }
+        let percent_used = (i128::from(line.spent_minor) * 100 / i128::from(planned_minor))
+            .clamp(0, i128::from(u32::MAX)) as u32;
+        budget_alerts.push(BudgetThresholdAlert {
+            category_id: line.category.id,
+            category_name: line.category.name.clone(),
+            color: line.category.color.clone(),
+            planned_minor,
+            spent_minor: line.spent_minor,
+            percent_used,
+        });
+    }
+    budget_alerts.sort_by(|a, b| b.percent_used.cmp(&a.percent_used));
+
+    let mut low_balance_alerts = Vec::new();
+    for threshold in &settings.account_balance_thresholds {
+        if let Some(account) = accounts.iter().find(|item| item.id == threshold.account_id)
+            && account.current_balance_minor <= threshold.threshold_minor
+        {
+            low_balance_alerts.push(AccountBalanceAlert {
+                account_id: account.id,
+                account_name: account.name.clone(),
+                currency: account.currency.clone(),
+                balance_minor: account.current_balance_minor,
+                threshold_minor: threshold.threshold_minor,
+            });
+        }
+    }
+    low_balance_alerts.sort_by(|a, b| a.account_name.cmp(&b.account_name));
+
+    Some(FinancialAlertSnapshot {
+        budget_warning_percent: settings.budget_warning_percent,
+        budget_alerts,
+        low_balance_alerts,
+    })
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct SavingsGoal {
     pub id: Uuid,
     pub name: String,
@@ -74,6 +162,137 @@ pub struct SavingsGoal {
     pub progress_minor: i64,
     pub target_date: Option<NaiveDate>,
     pub currency: Currency,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Debt {
+    pub id: Uuid,
+    pub name: String,
+    pub balance_minor: i64,
+    pub monthly_rate_basis_points: u32,
+    pub minimum_payment_minor: i64,
+    pub due_date: Option<NaiveDate>,
+    pub currency: Currency,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DebtDraft {
+    pub name: String,
+    pub balance_minor: i64,
+    pub monthly_rate_basis_points: u32,
+    pub minimum_payment_minor: i64,
+    pub due_date: Option<NaiveDate>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DebtRepaymentStrategy {
+    MinimumOnly,
+    HighestRateFirst,
+    LowestBalanceFirst,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DebtScenario {
+    pub strategy: DebtRepaymentStrategy,
+    pub debt_free_months: Option<u16>,
+    pub total_interest_minor: i64,
+    pub monthly_extra_minor: i64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DebtPlan {
+    pub currency: Currency,
+    pub scenarios: Vec<DebtScenario>,
+}
+
+pub fn project_debt_plan(debts: &[Debt], monthly_extra_minor: i64) -> Option<DebtPlan> {
+    if monthly_extra_minor < 0
+        || debts.iter().any(|debt| {
+            debt.balance_minor < 0
+                || debt.minimum_payment_minor < 0
+                || debt.monthly_rate_basis_points > 10_000
+        })
+    {
+        return None;
+    }
+    let currency = debts.first()?.currency.clone();
+    if debts.iter().any(|debt| debt.currency != currency) {
+        return None;
+    }
+    let strategies = [
+        DebtRepaymentStrategy::MinimumOnly,
+        DebtRepaymentStrategy::HighestRateFirst,
+        DebtRepaymentStrategy::LowestBalanceFirst,
+    ];
+    let mut scenarios = Vec::with_capacity(strategies.len());
+    for strategy in strategies {
+        let extra = if strategy == DebtRepaymentStrategy::MinimumOnly {
+            0
+        } else {
+            monthly_extra_minor
+        };
+        let mut balances = debts
+            .iter()
+            .map(|debt| debt.balance_minor)
+            .collect::<Vec<_>>();
+        let mut interest_total = 0_i64;
+        let mut debt_free_months = balances.iter().all(|balance| *balance == 0).then_some(0);
+        for month in 1..=120_u16 {
+            if debt_free_months.is_some() {
+                break;
+            }
+            for (index, debt) in debts.iter().enumerate() {
+                let interest = (i128::from(balances[index])
+                    * i128::from(debt.monthly_rate_basis_points)
+                    + 5_000)
+                    / 10_000;
+                let interest = i64::try_from(interest).ok()?;
+                balances[index] = balances[index].checked_add(interest)?;
+                interest_total = interest_total.checked_add(interest)?;
+            }
+            let mut remaining_extra = extra;
+            for (index, debt) in debts.iter().enumerate() {
+                let payment = debt.minimum_payment_minor.min(balances[index]);
+                balances[index] -= payment;
+                remaining_extra =
+                    remaining_extra.checked_add(debt.minimum_payment_minor - payment)?;
+            }
+            let mut order = (0..debts.len()).collect::<Vec<_>>();
+            match strategy {
+                DebtRepaymentStrategy::MinimumOnly => {}
+                DebtRepaymentStrategy::HighestRateFirst => order.sort_by(|a, b| {
+                    debts[*b]
+                        .monthly_rate_basis_points
+                        .cmp(&debts[*a].monthly_rate_basis_points)
+                        .then_with(|| debts[*a].name.cmp(&debts[*b].name))
+                }),
+                DebtRepaymentStrategy::LowestBalanceFirst => {
+                    order.sort_by_key(|index| (balances[*index], debts[*index].name.clone()))
+                }
+            }
+            for index in order {
+                let payment = remaining_extra.min(balances[index]);
+                balances[index] -= payment;
+                remaining_extra -= payment;
+                if remaining_extra == 0 {
+                    break;
+                }
+            }
+            if balances.iter().all(|balance| *balance == 0) {
+                debt_free_months = Some(month);
+            }
+        }
+        scenarios.push(DebtScenario {
+            strategy,
+            debt_free_months,
+            total_interest_minor: interest_total,
+            monthly_extra_minor: extra,
+        });
+    }
+    Some(DebtPlan {
+        currency,
+        scenarios,
+    })
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -94,6 +313,18 @@ pub struct FinancialTransaction {
     pub note: String,
     pub transfer_account_id: Option<Uuid>,
     pub transfer_account_name: Option<String>,
+    pub tags: Vec<String>,
+    pub reconciled: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TransactionClassificationRule {
+    pub id: Uuid,
+    pub kind: TransactionKind,
+    pub match_text: String,
+    pub category_id: Uuid,
+    pub category_name: String,
+    pub enabled: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -124,6 +355,7 @@ pub struct TransactionDraft {
     pub occurred_on: NaiveDate,
     pub note: String,
     pub transfer_account_id: Option<Uuid>,
+    pub tags: Vec<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -188,6 +420,7 @@ pub struct TransactionFilters {
     pub kind: Option<TransactionKind>,
     pub account_id: Option<Uuid>,
     pub category_id: Option<Uuid>,
+    pub tag: Option<String>,
     pub unclassified_only: bool,
     pub date_from: Option<NaiveDate>,
     pub date_to: Option<NaiveDate>,
@@ -304,6 +537,15 @@ pub trait FinanceRepository: Send + Sync {
         account_id: Uuid,
     ) -> anyhow::Result<Option<bool>>;
     async fn restore_account(&self, user_id: Uuid, account_id: Uuid) -> anyhow::Result<bool>;
+    async fn financial_alert_settings(
+        &self,
+        user_id: Uuid,
+    ) -> anyhow::Result<FinancialAlertSettings>;
+    async fn save_financial_alert_settings(
+        &self,
+        user_id: Uuid,
+        settings: &FinancialAlertSettings,
+    ) -> anyhow::Result<bool>;
     async fn month_overview(
         &self,
         user_id: Uuid,
@@ -345,6 +587,30 @@ pub trait FinanceRepository: Send + Sync {
         user_id: Uuid,
         filters: &TransactionFilters,
     ) -> anyhow::Result<Option<TransactionPage>>;
+    async fn set_transactions_reconciled(
+        &self,
+        user_id: Uuid,
+        transaction_ids: &[Uuid],
+        reconciled: bool,
+    ) -> anyhow::Result<bool>;
+    async fn list_classification_rules(
+        &self,
+        user_id: Uuid,
+    ) -> anyhow::Result<Vec<TransactionClassificationRule>>;
+    async fn save_classification_rule(
+        &self,
+        user_id: Uuid,
+        rule_id: Option<Uuid>,
+        kind: TransactionKind,
+        match_text: &str,
+        category_id: Uuid,
+        enabled: bool,
+    ) -> anyhow::Result<Option<TransactionClassificationRule>>;
+    async fn delete_classification_rule(
+        &self,
+        user_id: Uuid,
+        rule_id: Uuid,
+    ) -> anyhow::Result<bool>;
     async fn financial_report(
         &self,
         user_id: Uuid,
@@ -380,6 +646,14 @@ pub trait FinanceRepository: Send + Sync {
         skip: bool,
     ) -> anyhow::Result<Option<Option<FinancialTransaction>>>;
     async fn list_savings_goals(&self, user_id: Uuid) -> anyhow::Result<Vec<SavingsGoal>>;
+    async fn list_debts(&self, user_id: Uuid) -> anyhow::Result<Vec<Debt>>;
+    async fn save_debt(
+        &self,
+        user_id: Uuid,
+        debt_id: Option<Uuid>,
+        draft: &DebtDraft,
+    ) -> anyhow::Result<Option<Debt>>;
+    async fn delete_debt(&self, user_id: Uuid, debt_id: Uuid) -> anyhow::Result<bool>;
     async fn create_savings_goal(
         &self,
         user_id: Uuid,
@@ -480,5 +754,102 @@ mod tests {
         assert!(currency("EURO").is_err());
         assert!(currency("JPY").is_err());
         assert!(currency("KWD").is_err());
+    }
+
+    #[test]
+    fn financial_alerts_respect_percentage_and_account_thresholds() {
+        let category_id = Uuid::new_v4();
+        let account_id = Uuid::new_v4();
+        let category = BudgetCategory {
+            id: category_id,
+            name: "Food".into(),
+            kind: CategoryKind::Expense,
+            color: "#123456".into(),
+            parent_id: None,
+            archived: false,
+        };
+        let overview = MonthOverview {
+            month: NaiveDate::from_ymd_opt(2026, 11, 1).unwrap(),
+            currency: Currency::new("EUR").unwrap(),
+            income_minor: 0,
+            expense_minor: 800,
+            planned_minor: 1_000,
+            unconverted_transactions_count: 0,
+            categories: vec![BudgetPlanLine {
+                category,
+                carryover_minor: 0,
+                planned_minor: 1_000,
+                spent_minor: 800,
+            }],
+        };
+        let accounts = [FinancialAccount {
+            id: account_id,
+            name: "Current".into(),
+            currency: Currency::new("EUR").unwrap(),
+            opening_balance_minor: 1_000,
+            current_balance_minor: 200,
+        }];
+        let settings = FinancialAlertSettings {
+            budget_warning_percent: 80,
+            account_balance_thresholds: vec![AccountBalanceThreshold {
+                account_id,
+                threshold_minor: 250,
+            }],
+        };
+
+        let alerts = calculate_financial_alerts(&overview, &accounts, &settings).unwrap();
+
+        assert_eq!(alerts.budget_alerts.len(), 1);
+        assert_eq!(alerts.budget_alerts[0].percent_used, 80);
+        assert_eq!(alerts.low_balance_alerts.len(), 1);
+        assert_eq!(alerts.low_balance_alerts[0].balance_minor, 200);
+    }
+
+    #[test]
+    fn debt_scenarios_use_minor_units_and_respect_payment_priority() {
+        let currency = Currency::new("EUR").unwrap();
+        let debts = vec![
+            Debt {
+                id: Uuid::new_v4(),
+                name: "High rate".into(),
+                balance_minor: 10_000,
+                monthly_rate_basis_points: 500,
+                minimum_payment_minor: 1_000,
+                due_date: None,
+                currency: currency.clone(),
+            },
+            Debt {
+                id: Uuid::new_v4(),
+                name: "Small balance".into(),
+                balance_minor: 5_000,
+                monthly_rate_basis_points: 100,
+                minimum_payment_minor: 1_000,
+                due_date: None,
+                currency,
+            },
+        ];
+        let plan = project_debt_plan(&debts, 1_000).unwrap();
+        assert_eq!(
+            plan.scenarios[0].strategy,
+            DebtRepaymentStrategy::MinimumOnly
+        );
+        assert_eq!(plan.scenarios[0].monthly_extra_minor, 0);
+        assert!(plan.scenarios[1].total_interest_minor < plan.scenarios[2].total_interest_minor);
+        assert!(plan.scenarios[1].debt_free_months.is_some());
+    }
+
+    #[test]
+    fn debt_projection_rejects_mixed_currencies_and_negative_extra() {
+        let debt = |currency: &str| Debt {
+            id: Uuid::new_v4(),
+            name: "Debt".into(),
+            balance_minor: 1_000,
+            monthly_rate_basis_points: 0,
+            minimum_payment_minor: 100,
+            due_date: None,
+            currency: Currency::new(currency).unwrap(),
+        };
+        assert!(project_debt_plan(&[debt("EUR"), debt("USD")], 0).is_none());
+        assert!(project_debt_plan(&[debt("EUR")], -1).is_none());
     }
 }

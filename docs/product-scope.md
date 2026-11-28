@@ -13,19 +13,23 @@ feature parity.
 | Login, sessions, and admin/user roles | Implemented |
 | Back office for creating, viewing, editing, searching, activating, and deactivating user accounts, with assignable administration roles and permissions | Implemented |
 | Per-user activity tab with successful sign-in/sign-out and administrative change history; excludes failed sign-ins, IP addresses, and browser identifiers | Implemented |
-| Manual PostgreSQL database dump with checksum and disposable-database restore verification (Compose workflow; no scheduler or retention policy) | Implemented |
+| PostgreSQL backup | Compose service creates custom-format dumps, verifies each by restoring to a disposable database, writes SHA-256 checksums, and enforces configurable interval/retention |
 | Budget view, categories, and period selector | Connected to persisted monthly overview; supports copying allocations and carrying positive/negative expense/savings balances into the selected month |
 | Exact amounts, EUR/USD/GBP/CHF accounts, fixed per-transaction budget conversions, and transfer rules | Implemented; currencies use two decimal minor units; historical foreign-currency transactions without known rates are flagged for review |
 | Personal workspace, categories, and financial accounts | API/persistence; UI supports all category types, hierarchical category creation, and editing/archiving/restoring categories and accounts |
-| Monthly overview and transactions | Authenticated API and persistence; overview connected to the UI |
+| Monthly overview and transactions | Authenticated API and persistence; overview connected to the UI; transactions support workspace-scoped user-defined tags, reconciliation status and bounded batch reconciliation, tag filtering, and tag export |
 | Create, edit, delete, and filter transactions by month | API/UI available |
-| Transaction export | `.xlsx` with applied filters and all result pages |
+| Transaction export | `.xlsx` with applied filters and all result pages, including transaction tags |
 | CSV import | Column mapping with common English/Spanish header detection, preview, server-side duplicate detection, and bounded batch import with per-row results for income, expenses, and transfers |
-| Unclassified transaction inbox | Month-filtered income/expense queue; CSV/manual entries may omit a category; exact normalized-note matches suggest a category only when prior classified transactions agree; applying a suggestion requires review and save |
+| Unclassified transaction inbox | Month-filtered income/expense queue; CSV/manual entries may omit a category; exact normalized-note history and workspace-scoped configurable substring rules suggest categories; conflicting rules do not suggest; applying a suggestion requires review and save |
 | Recurring transactions | Separate list and edit routes; filters by state, frequency, and account; bulk Excel export; daily, weekly, monthly, or yearly schedules; pause/resume rules and confirmation before recording an occurrence or skipping it |
 | Savings goals | Workspace-scoped goals linked one-to-one with savings categories; progress sums categorized contributions in the workspace base currency |
 | Financial notification bell | Persistent, per-user notifications emitted transactionally for workspace entity creation/state changes and budget allocation updates; read/dismiss actions use the authenticated API |
 | Financial reports | Authenticated reports with date-range filters of up to 36 months, filterable by account and category, with monthly, category, and account breakdowns |
+| Cash flow forecast | Per-account 30/60/90-day projection from current balances and active recurring rules; excludes overdue rules and irregular future transactions |
+| Financial alerts | Configurable budget warning percentage and account-specific low-balance thresholds; calculated by the backend for the selected month |
+| Multi-month planning | Six-month view of saved monthly category allocations; future months remain user-entered plans and are not forecast actuals |
+| Debt tracking | Workspace-scoped balance, monthly fixed rate, minimum payment, due date, and up to 120-month indicative payoff scenarios (minimums, highest-rate-first, lowest-balance-first); no automatic payments |
 | External API clients | Per-account client credentials, one-hour Bearer tokens, revocation, and per-operation scopes over existing finance operations |
 | Other Econumo capabilities | Planned |
 
@@ -83,7 +87,7 @@ expired or revoked session.
 1. **Monthly budget:** planned, actual, and available income, savings, and
    expenses; month navigation.
 2. **Categories:** income/expense categories, colors, and simple hierarchy.
-3. **Transactions:** date, positive amount, type, account, category, and note;
+3. **Transactions:** date, positive amount, type, account, category, tags, and note;
    transfers between accounts do not count as income or expenses.
 4. **Accounts:** editable opening balance, currency, and balance derived from
    transactions.
@@ -102,8 +106,8 @@ Other capabilities outside the MVP remain planned.
 - Complete CSV import/export with column mapping and atomic processing for large
   imports.
 - Configurable carry-over policies (current behavior carries positive and negative category balances automatically).
-- Multi-month plans and debt tracking.
-- Configurable, persistent classification rules beyond the conservative exact-description suggestions in the unclassified inbox.
+- One-time persistent notifications for budget-threshold and low-balance alerts.
+- Configurable, persistent classification rules: implemented as reviewable substring suggestions for income and expenses; automatic categorization is intentionally not performed.
 
 ## Stage 3: collaboration and currencies
 

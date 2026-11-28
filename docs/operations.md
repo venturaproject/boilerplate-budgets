@@ -39,7 +39,28 @@ part of the deployment's disaster-recovery plan. Keep dumps off the application
 host as well, and encrypt them when transferring or storing them outside a
 trusted local environment.
 
-With the Compose database running, create a timestamped dump and SHA-256 file:
+Compose also runs an automatic backup service when started with the default
+Compose configuration. Each dump is restored into a unique disposable database
+and checked for application tables and migration records before it is published
+with its SHA-256 file; expired dumps are then pruned. Configure its schedule and
+retention with:
+
+```dotenv
+BACKUP_INTERVAL_HOURS=24
+BACKUP_RETENTION_DAYS=30
+BACKUP_HOST_DIR=./backups
+```
+
+`BACKUP_HOST_DIR` must point to durable storage with sufficient free space.
+Keep an off-host copy and encrypt backups outside a trusted local environment.
+The service retries failed backups hourly; inspect it with
+`docker compose logs --tail=100 backup`. Automatic pruning applies only to
+matching database dump files in the configured backup directory.
+The PostgreSQL role used by the backup service needs permission to create
+disposable databases (`CREATEDB`) for restore verification. The default Compose
+database user has this permission.
+
+To create an additional one-off dump manually:
 
 ```sh
 scripts/backup-postgres.sh
@@ -52,13 +73,10 @@ restrictive file permissions. An optional argument chooses another directory:
 scripts/backup-postgres.sh /secure/path/budgets-backups
 ```
 
-This is a manual workflow; Compose does not schedule backups or enforce retention.
-Configure a host scheduler and off-host copy/retention policy for deployments
-that need unattended recovery points.
-
 Verify a dump by checking its checksum and archive structure, then actually
 restoring it into a uniquely named, disposable database in the Compose
-PostgreSQL container. The active application database is never overwritten:
+PostgreSQL container. This is also useful for rechecking older backups; the
+active application database is never overwritten:
 
 ```sh
 scripts/verify-postgres-backup.sh backups/budgets_YYYYMMDDTHHMMSSZ.dump

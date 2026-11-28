@@ -127,7 +127,7 @@ export default function App() {
   const [adminError, setAdminError] = useState("");
   const [month, setMonth] = useState(() => monthFromSearch(location.search) ?? new Date());
   const [transactionFilters, setTransactionFilters] = useState<TransactionFilters>({
-    query: "", kind: "", account_id: "", category_id: "", unclassified: false, date_from: "", date_to: "", page: 1, page_size: 25,
+    query: "", kind: "", account_id: "", category_id: "", tag: "", unclassified: false, date_from: "", date_to: "", page: 1, page_size: 25,
     sort_by: "date", sort_order: "desc",
   });
   const [financeEditor, setFinanceEditor] = useState<FinanceEditor | null>(null);
@@ -146,7 +146,7 @@ export default function App() {
     enabled: Boolean(account && transactionEditorId),
     queryFn: async ({ signal }) => {
       const filters: TransactionFilters = {
-        query: "", kind: "", account_id: "", category_id: "", unclassified: false, date_from: "", date_to: "",
+        query: "", kind: "", account_id: "", category_id: "", tag: "", unclassified: false, date_from: "", date_to: "",
         page: 1, page_size: 100, sort_by: "", sort_order: "desc",
       };
       const first = await financeApi.transactions(currentMonthKey, filters, signal);
@@ -501,6 +501,7 @@ export default function App() {
         occurred_on: input.date,
         note: input.note,
         transfer_account_id: input.transactionKind === "transfer" ? input.transferAccountId : null,
+        tags: input.tags,
       };
       if (input.item) await financeApi.updateTransaction(input.item.id, payload);
       else await financeApi.createTransaction(payload);

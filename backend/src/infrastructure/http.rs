@@ -36,10 +36,10 @@ use crate::{
         auth::{AccessPermission, AccessRole, Account},
         budget::TransactionKind,
         finance::{
-            BudgetCategory, FinancialAccount, FinancialReport, FinancialReportFilters,
-            FinancialTransaction, MonthOverview, RecurrenceFrequency, RecurringTransaction,
-            SavingsGoal, TransactionDraft, TransactionFilters, TransactionPage,
-            TransactionSortField, Workspace,
+            BudgetCategory, Debt, DebtDraft, DebtPlan, DebtRepaymentStrategy, FinancialAccount,
+            FinancialReport, FinancialReportFilters, FinancialTransaction, MonthOverview,
+            RecurrenceFrequency, RecurringTransaction, SavingsGoal, TransactionClassificationRule,
+            TransactionDraft, TransactionFilters, TransactionPage, TransactionSortField, Workspace,
         },
         notifications::{Notification, NotificationPayload},
     },
@@ -398,6 +398,81 @@ struct SaveSavingsGoal {
 }
 
 #[derive(Deserialize)]
+struct SaveDebtInput {
+    name: String,
+    balance_minor: i64,
+    monthly_rate_basis_points: u32,
+    minimum_payment_minor: i64,
+    due_date: Option<NaiveDate>,
+}
+
+#[derive(Deserialize)]
+struct DebtPlanQuery {
+    monthly_extra_minor: i64,
+}
+
+#[derive(Serialize)]
+struct DebtResponse {
+    id: Uuid,
+    name: String,
+    balance_minor: i64,
+    monthly_rate_basis_points: u32,
+    minimum_payment_minor: i64,
+    due_date: Option<NaiveDate>,
+    currency: String,
+}
+
+impl From<Debt> for DebtResponse {
+    fn from(debt: Debt) -> Self {
+        Self {
+            id: debt.id,
+            name: debt.name,
+            balance_minor: debt.balance_minor,
+            monthly_rate_basis_points: debt.monthly_rate_basis_points,
+            minimum_payment_minor: debt.minimum_payment_minor,
+            due_date: debt.due_date,
+            currency: debt.currency.code().to_owned(),
+        }
+    }
+}
+
+#[derive(Serialize)]
+struct DebtScenarioResponse {
+    strategy: &'static str,
+    debt_free_months: Option<u16>,
+    total_interest_minor: i64,
+    monthly_extra_minor: i64,
+}
+
+#[derive(Serialize)]
+struct DebtPlanResponse {
+    currency: String,
+    scenarios: Vec<DebtScenarioResponse>,
+}
+
+impl From<DebtPlan> for DebtPlanResponse {
+    fn from(plan: DebtPlan) -> Self {
+        Self {
+            currency: plan.currency.code().to_owned(),
+            scenarios: plan
+                .scenarios
+                .into_iter()
+                .map(|scenario| DebtScenarioResponse {
+                    strategy: match scenario.strategy {
+                        DebtRepaymentStrategy::MinimumOnly => "minimum_only",
+                        DebtRepaymentStrategy::HighestRateFirst => "highest_rate_first",
+                        DebtRepaymentStrategy::LowestBalanceFirst => "lowest_balance_first",
+                    },
+                    debt_free_months: scenario.debt_free_months,
+                    total_interest_minor: scenario.total_interest_minor,
+                    monthly_extra_minor: scenario.monthly_extra_minor,
+                })
+                .collect(),
+        }
+    }
+}
+
+#[derive(Deserialize)]
 struct CreateFinancialAccount {
     name: String,
     currency: String,
@@ -430,6 +505,7 @@ struct TransactionListQuery {
     kind: Option<String>,
     account_id: Option<Uuid>,
     category_id: Option<Uuid>,
+    tag: Option<String>,
     unclassified: Option<bool>,
     date_from: Option<NaiveDate>,
     date_to: Option<NaiveDate>,
@@ -437,6 +513,14 @@ struct TransactionListQuery {
     page_size: Option<u32>,
     sort_by: Option<String>,
     sort_order: Option<String>,
+}
+
+#[derive(Deserialize)]
+struct ClassificationRuleInput {
+    kind: String,
+    match_text: String,
+    category_id: Uuid,
+    enabled: Option<bool>,
 }
 
 #[derive(Deserialize)]
@@ -462,6 +546,8 @@ struct CreateTransaction {
     occurred_on: NaiveDate,
     note: String,
     transfer_account_id: Option<Uuid>,
+    #[serde(default)]
+    tags: Vec<String>,
 }
 
 #[derive(Deserialize)]
@@ -601,6 +687,8 @@ struct TransactionResponse {
     note: String,
     transfer_account_id: Option<Uuid>,
     transfer_account_name: Option<String>,
+    tags: Vec<String>,
+    reconciled: bool,
 }
 
 impl From<FinancialTransaction> for TransactionResponse {
@@ -626,6 +714,8 @@ impl From<FinancialTransaction> for TransactionResponse {
             note: item.note,
             transfer_account_id: item.transfer_account_id,
             transfer_account_name: item.transfer_account_name,
+            tags: item.tags,
+            reconciled: item.reconciled,
         }
     }
 }
@@ -814,6 +904,33 @@ impl From<BudgetCategory> for CategoryResponse {
 }
 
 #[derive(Serialize)]
+struct ClassificationRuleResponse {
+    id: Uuid,
+    kind: &'static str,
+    match_text: String,
+    category_id: Uuid,
+    category_name: String,
+    enabled: bool,
+}
+
+impl From<TransactionClassificationRule> for ClassificationRuleResponse {
+    fn from(rule: TransactionClassificationRule) -> Self {
+        Self {
+            id: rule.id,
+            kind: match rule.kind {
+                TransactionKind::Income => "income",
+                TransactionKind::Expense => "expense",
+                TransactionKind::Transfer => "transfer",
+            },
+            match_text: rule.match_text,
+            category_id: rule.category_id,
+            category_name: rule.category_name,
+            enabled: rule.enabled,
+        }
+    }
+}
+
+#[derive(Serialize)]
 struct FinancialAccountResponse {
     id: Uuid,
     name: String,
@@ -994,6 +1111,11 @@ pub fn router(
         )
         .route("/api/v1/finance/month", get(get_month_overview))
         .route(
+            "/api/v1/finance/alert-settings",
+            get(get_financial_alert_settings).put(save_financial_alert_settings),
+        )
+        .route("/api/v1/finance/alerts", get(get_financial_alerts))
+        .route(
             "/api/v1/finance/savings-goals",
             get(list_savings_goals).post(create_savings_goal),
         )
@@ -1002,7 +1124,22 @@ pub fn router(
             axum::routing::patch(update_savings_goal).delete(delete_savings_goal),
         )
         .route("/api/v1/finance/reports", get(get_financial_report))
+        .route("/api/v1/finance/debts", get(list_debts).post(save_debt))
+        .route(
+            "/api/v1/finance/debts/{id}",
+            axum::routing::put(save_debt).delete(delete_debt),
+        )
+        .route("/api/v1/finance/debt-plan", get(get_debt_plan))
+        .route("/api/v1/finance/cash-flow", get(get_cash_flow_forecast))
         .route("/api/v1/finance/allocations", post(save_budget_allocations))
+        .route(
+            "/api/v1/finance/classification-rules",
+            get(list_classification_rules).post(create_classification_rule),
+        )
+        .route(
+            "/api/v1/finance/classification-rules/{id}",
+            axum::routing::patch(update_classification_rule).delete(delete_classification_rule),
+        )
         .route(
             "/api/v1/finance/transactions",
             get(list_financial_transactions).post(create_transaction),
@@ -1014,6 +1151,14 @@ pub fn router(
         .route(
             "/api/v1/finance/transactions/import/duplicates",
             post(find_import_duplicates),
+        )
+        .route(
+            "/api/v1/finance/transactions/reconciliation",
+            post(set_transactions_reconciled),
+        )
+        .route(
+            "/api/v1/finance/transactions/{id}/reconciliation",
+            axum::routing::patch(set_transaction_reconciled),
         )
         .route(
             "/api/v1/finance/transactions/{id}",

@@ -41,6 +41,7 @@ Target capabilities include:
 - Hierarchical categories, tags, and classification rules.
 - Recurring transactions with pause/resume, search, and CSV import/export.
 - Reports by period, account, and category.
+- Six-month views of saved budget allocations and indicative debt payoff scenarios.
 - Multiple currencies and explicit conversions.
 - Shared access with permissions per account and budget.
 
@@ -51,6 +52,8 @@ planned features.
 Monthly budget plans can copy the previous month's category allocations and
 automatically carry positive or negative expense/savings category balances into
 future months.
+Debt scenarios use the workspace currency, a fixed monthly interest rate and
+integer minor units; they are estimates only and never create payment transactions.
 
 Financial accounts can use EUR, USD, GBP, or CHF. Income and expense transactions
 in a currency other than the workspace budget currency require a manually entered

@@ -11,6 +11,7 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from ".
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "./ui/table";
 import { DateRangeFilter } from "./DateRangeFilter";
 import { MonthlyBarChart } from "./FinanceCharts";
+import { CashFlowForecast } from "./CashFlowForecast";
 
 interface FinancialReportsProps {
   accounts: FinancialAccount[];
@@ -60,6 +61,10 @@ export function FinancialReports({ accounts, categories, showSectionHeading = tr
     placeholderData: keepPreviousData,
   });
   const report = query.data;
+  // Keep reports usable when cached data predates one of the optional breakdowns.
+  const monthly = report?.monthly ?? [];
+  const categoryLines = report?.categories ?? [];
+  const accountLines = report?.accounts ?? [];
   const money = (minor: number) => report
     ? new Intl.NumberFormat(locale, { style: "currency", currency: report.currency }).format(minor / 100)
     : "—";
@@ -74,6 +79,7 @@ export function FinancialReports({ accounts, categories, showSectionHeading = tr
 
   return (
     <section id="financial-reports" className="bo-financial-reports mt-5 grid min-w-0 gap-5">
+      <CashFlowForecast />
       {showSectionHeading && (
         <div>
           <p className="text-xs font-semibold uppercase tracking-wide text-emerald-700">{t("reportsEyebrow")}</p>
@@ -157,9 +163,9 @@ export function FinancialReports({ accounts, categories, showSectionHeading = tr
               <CardDescription>{t("monthlyTrendDescription")}</CardDescription>
             </CardHeader>
             <CardContent>
-              {report.monthly.length ? (
+              {monthly.length ? (
                 <MonthlyBarChart
-                  data={report.monthly.map((item) => ({
+                  data={monthly.map((item) => ({
                     key: item.month,
                     label: monthLabel(item.month, true),
                     title: monthLabel(item.month),
@@ -190,7 +196,7 @@ export function FinancialReports({ accounts, categories, showSectionHeading = tr
                       <TableHead className="text-right">{t("amount")}</TableHead>
                     </TableRow></TableHeader>
                     <TableBody>
-                      {report.categories.length ? report.categories.map((line) => (
+                      {categoryLines.length ? categoryLines.map((line) => (
                         <TableRow key={`${line.category_id}-${line.kind}`}>
                           <TableCell className="font-medium">{line.category_name}</TableCell>
                           <TableCell>{t(line.kind === "income" ? "incomeType" : "expenseType")}</TableCell>
@@ -217,7 +223,7 @@ export function FinancialReports({ accounts, categories, showSectionHeading = tr
                       <TableHead className="text-right">{t("reportExpenses")}</TableHead>
                     </TableRow></TableHeader>
                     <TableBody>
-                      {report.accounts.length ? report.accounts.map((line) => (
+                      {accountLines.length ? accountLines.map((line) => (
                         <TableRow key={line.account_id}>
                           <TableCell className="font-medium">{line.account_name}</TableCell>
                           <TableCell className="text-right font-medium tabular-nums text-emerald-700">{money(line.income_minor)}</TableCell>

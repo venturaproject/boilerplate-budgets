@@ -23,7 +23,7 @@ export type FinanceEditor =
 export type FinanceSaveInput =
   | { kind: "category"; item?: BudgetCategory; name: string; categoryKind: BudgetCategory["kind"]; color: string; parentId: string }
   | { kind: "account"; item?: FinancialAccount; name: string; currencyCode: string; openingBalanceMinor: number }
-  | { kind: "transaction"; item?: FinancialTransaction; accountId: string; categoryId: string; transactionKind: FinancialTransaction["kind"]; amountMinor: number; exchangeRateScaled: number | null; date: string; note: string; transferAccountId: string }
+  | { kind: "transaction"; item?: FinancialTransaction; accountId: string; categoryId: string; transactionKind: FinancialTransaction["kind"]; amountMinor: number; exchangeRateScaled: number | null; date: string; note: string; transferAccountId: string; tags: string[] }
   | { kind: "recurring"; item?: RecurringTransaction; accountId: string; categoryId: string; transactionKind: FinancialTransaction["kind"]; amountMinor: number; exchangeRateScaled: number | null; date: string; note: string; transferAccountId: string; frequency: "daily" | "weekly" | "monthly" | "yearly" }
   | { kind: "allocation"; categoryId: string; amountMinor: number };
 
@@ -58,6 +58,7 @@ export function FinanceEditorPage({ editor, accounts, categories, currency, onBa
   const [transferId, setTransferId] = useState(transaction?.transfer_account_id ?? recurringItem?.transfer_account_id ?? accounts.find((account) => account.id !== accountId)?.id ?? "");
   const [date, setDate] = useState(transaction?.occurred_on ?? recurringItem?.next_due_on ?? today);
   const [note, setNote] = useState(transaction?.note ?? recurringItem?.note ?? "");
+  const [tags, setTags] = useState(transaction?.tags?.join(", ") ?? "");
   const [frequency, setFrequency] = useState<"daily" | "weekly" | "monthly" | "yearly">(recurringItem?.frequency ?? "monthly");
   const title = editor.kind === "category" ? editor.item ? t("editCategory") : t("newCategory")
     : editor.kind === "account" ? editor.item ? t("editAccount") : t("addAccount")
@@ -84,7 +85,9 @@ export function FinanceEditorPage({ editor, accounts, categories, currency, onBa
         const selectedAccountCurrency = accounts.find((item) => item.id === accountId)?.currency ?? currency;
         const rate = selectedAccountCurrency === currency ? null : parseRateScaled(exchangeRate);
         if (selectedAccountCurrency !== currency && rate === null) throw new Error(t("exchangeRateRequired"));
-        await onSave({ kind: "transaction", item: editor.item, accountId, categoryId, transactionKind, amountMinor, exchangeRateScaled: rate, date, note, transferAccountId: transferId });
+        const tagList = tags.split(",").map((tag) => tag.trim()).filter(Boolean);
+        if (tagList.length > 10 || tagList.some((tag) => tag.length > 32)) throw new Error(t("invalidTransactionTags"));
+        await onSave({ kind: "transaction", item: editor.item, accountId, categoryId, transactionKind, amountMinor, exchangeRateScaled: rate, date, note, transferAccountId: transferId, tags: tagList });
       } else if (editor.kind === "recurring") {
         const amountMinor = parseMinorUnits(amount);
         if (amountMinor === null || amountMinor <= 0) throw new Error(t("invalidMoneyAmount"));
@@ -252,6 +255,11 @@ export function FinanceEditorPage({ editor, accounts, categories, currency, onBa
                   <Label htmlFor="transaction-description">{t("description")}</Label>
                   <Input id="transaction-description" maxLength={500} value={note} onChange={(event) => setNote(event.target.value)} />
                 </div>
+                {!recurring && <div className="grid gap-2 sm:col-span-2">
+                  <Label htmlFor="transaction-tags">{t("transactionTags")}</Label>
+                  <Input id="transaction-tags" maxLength={340} value={tags} onChange={(event) => setTags(event.target.value)} placeholder={t("transactionTagsPlaceholder")} />
+                  <p className="text-xs text-zinc-500">{t("transactionTagsHelp")}</p>
+                </div>}
               </div>
             </CardContent>
           </Card>
