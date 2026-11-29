@@ -1,5 +1,7 @@
 # Boilerplate Budgets
 
+![Boilerplate Budgets — personal finance and budget management](docs/header.png)
+
 A web application for managing personal finances and category-based budgets.
 This project reuses the Boilerplate Signature stack and uses Econumo as a
 functional reference; it does not reuse Econumo code.
