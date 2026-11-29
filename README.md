@@ -4,6 +4,16 @@ A web application for managing personal finances and category-based budgets.
 This project reuses the Boilerplate Signature stack and uses Econumo as a
 functional reference; it does not reuse Econumo code.
 
+## Contents
+
+- [Technology stack](#stack)
+- [Architecture and guidelines](#architecture-and-guidelines)
+- [Features and product scope](#features-and-product-scope)
+- [Installation and development](#installation-and-development)
+  - [Quality checks](#quality-checks)
+- [Status and security notes](#status-and-security-notes)
+- [License](#license)
+
 ## Stack
 
 - **Backend:** Rust 2024, Axum, SQLx, and PostgreSQL.
@@ -27,7 +37,7 @@ For local stack commands, Vite/Nginx troubleshooting, and finance workflows, see
 The operations guide also documents PostgreSQL backup and disposable restore
 verification scripts for the local Compose stack.
 
-## Product scope
+## Features and product scope
 
 The goal is to implement Econumo capabilities incrementally while preserving
 financial behavior and following this repository's architecture. See
@@ -64,7 +74,7 @@ The workspace budget currency is currently fixed, and currency-specific minor
 unit configuration is not yet available.
 Budgets does not connect to banks or request banking credentials.
 
-## Development
+## Installation and development
 
 Requirements: Docker Engine or Docker Desktop with Compose.
 
@@ -107,7 +117,7 @@ must remain enabled for HTTPS deployments (the local Compose setup explicitly
 disables it for HTTP). The frontend returns to login when a protected request
 detects an expired/revoked session and periodically revalidates active sessions.
 
-## Status
+## Status and security notes
 
 Budgets is under active development. Before using it with real financial data,
 review the documented security, backup, authorization, and test-coverage gaps.
