@@ -114,3 +114,7 @@ detects an expired/revoked session and periodically revalidates active sessions.
 Budgets is under active development. Before using it with real financial data,
 review the documented security, backup, authorization, and test-coverage gaps.
 Do not treat it as a banking service or audited financial system.
+
+## License
+
+This project is licensed under the [GNU Affero General Public License v3.0](LICENSE).
