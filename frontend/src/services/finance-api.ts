@@ -92,9 +92,9 @@ export const financeApi = {
   }),
   month: (month: string, signal?: AbortSignal) => request<MonthOverview>(`/finance/month?month=${encodeURIComponent(month)}`, { signal }),
   savingsGoals: () => request<SavingsGoal[]>("/finance/savings-goals"),
-  createSavingsGoal: (input: { name: string; category_id: string; target_minor: number; target_date: string | null }) =>
+  createSavingsGoal: (input: { name: string; category_id: string; target_minor: number; monthly_contribution_minor: number; target_date: string | null }) =>
     request<SavingsGoal>("/finance/savings-goals", { method: "POST", body: JSON.stringify(input) }),
-  updateSavingsGoal: (id: string, input: { name: string; category_id: string; target_minor: number; target_date: string | null }) =>
+  updateSavingsGoal: (id: string, input: { name: string; category_id: string; target_minor: number; monthly_contribution_minor: number; target_date: string | null }) =>
     request<SavingsGoal>(`/finance/savings-goals/${encodeURIComponent(id)}`, { method: "PATCH", body: JSON.stringify(input) }),
   deleteSavingsGoal: (id: string) =>
     request<void>(`/finance/savings-goals/${encodeURIComponent(id)}`, { method: "DELETE" }),
@@ -139,6 +139,7 @@ export const financeApi = {
     if (filters.category_id) params.set("category_id", filters.category_id);
     if (filters.tag.trim()) params.set("tag", filters.tag.trim());
     if (filters.unclassified) params.set("unclassified", "true");
+    if (filters.unreconciled_only) params.set("unreconciled", "true");
     if (filters.date_from) params.set("date_from", filters.date_from);
     if (filters.date_to) params.set("date_to", filters.date_to);
     return request<TransactionPage>(`/finance/transactions?${params}`, { signal });

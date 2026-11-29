@@ -108,6 +108,7 @@ export interface SavingsGoal {
   category_name: string;
   category_color: string;
   target_minor: number;
+  monthly_contribution_minor: number;
   progress_minor: number;
   target_date: string | null;
   currency: string;
@@ -194,6 +195,7 @@ export interface TransactionFilters {
   category_id: string;
   tag: string;
   unclassified: boolean;
+  unreconciled_only: boolean;
   date_from: string;
   date_to: string;
   page: number;

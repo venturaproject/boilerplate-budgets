@@ -8,6 +8,8 @@ import "../notification-center.css";
 
 const notificationKeys: Record<string, MessageKey> = {
   "budget.allocations_saved": "noticeBudgetUpdated",
+  "financial_alert.budget_threshold": "noticeBudgetThreshold",
+  "financial_alert.low_balance": "noticeLowBalance",
   "category.created": "noticeCategoryCreated",
   "category.updated": "noticeCategoryUpdated",
   "category.archived": "noticeCategoryArchived",
@@ -88,7 +90,16 @@ export function NotificationCenterProvider({ children }: PropsWithChildren) {
           formatter = new Intl.NumberFormat(locale, { style: "currency", currency });
           currencyFormatters.set(currency, formatter);
         }
-        description = formatter.format(amount / 100);
+        const planned = notice.payload.planned_minor;
+        const threshold = notice.payload.threshold_minor;
+        const percent = notice.payload.percent_used;
+        if (typeof planned === "number") {
+          description = `${formatter.format(amount / 100)} ${t("spentOf")} ${formatter.format(planned / 100)}${typeof percent === "number" ? ` · ${percent}%` : ""}`;
+        } else if (typeof threshold === "number") {
+          description = `${formatter.format(amount / 100)} · ${t("alertThreshold")}: ${formatter.format(threshold / 100)}`;
+        } else {
+          description = formatter.format(amount / 100);
+        }
       } else {
         const dueDate = notice.payload.next_due_on ?? notice.payload.occurred_on;
         if (typeof dueDate === "string") description = dateFormatter.format(new Date(`${dueDate}T12:00:00`));

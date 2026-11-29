@@ -159,9 +159,19 @@ pub struct SavingsGoal {
     pub category_name: String,
     pub category_color: String,
     pub target_minor: i64,
+    pub monthly_contribution_minor: i64,
     pub progress_minor: i64,
     pub target_date: Option<NaiveDate>,
     pub currency: Currency,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SavingsGoalDraft {
+    pub name: String,
+    pub category_id: Uuid,
+    pub target_minor: i64,
+    pub monthly_contribution_minor: i64,
+    pub target_date: Option<NaiveDate>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -422,6 +432,7 @@ pub struct TransactionFilters {
     pub category_id: Option<Uuid>,
     pub tag: Option<String>,
     pub unclassified_only: bool,
+    pub unreconciled_only: bool,
     pub date_from: Option<NaiveDate>,
     pub date_to: Option<NaiveDate>,
     pub page: u32,
@@ -546,6 +557,12 @@ pub trait FinanceRepository: Send + Sync {
         user_id: Uuid,
         settings: &FinancialAlertSettings,
     ) -> anyhow::Result<bool>;
+    async fn sync_financial_alert_notifications(
+        &self,
+        user_id: Uuid,
+        month: NaiveDate,
+        snapshot: &FinancialAlertSnapshot,
+    ) -> anyhow::Result<()>;
     async fn month_overview(
         &self,
         user_id: Uuid,
@@ -657,19 +674,13 @@ pub trait FinanceRepository: Send + Sync {
     async fn create_savings_goal(
         &self,
         user_id: Uuid,
-        name: &str,
-        category_id: Uuid,
-        target_minor: i64,
-        target_date: Option<NaiveDate>,
+        draft: &SavingsGoalDraft,
     ) -> anyhow::Result<Option<SavingsGoal>>;
     async fn update_savings_goal(
         &self,
         user_id: Uuid,
         goal_id: Uuid,
-        name: &str,
-        category_id: Uuid,
-        target_minor: i64,
-        target_date: Option<NaiveDate>,
+        draft: &SavingsGoalDraft,
     ) -> anyhow::Result<Option<SavingsGoal>>;
     async fn delete_savings_goal(&self, user_id: Uuid, goal_id: Uuid) -> anyhow::Result<bool>;
 }

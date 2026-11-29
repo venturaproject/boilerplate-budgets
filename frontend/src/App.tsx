@@ -85,7 +85,7 @@ const adminPageRoutes: Record<AdminPage, string> = {
 };
 
 function isMonthScopedPath(path: string): boolean {
-  return path === "/budgets"
+  return path === "/budgets" || path === "/close"
     || (path.startsWith("/transactions") && !path.startsWith("/transactions/recurring"))
     || path === "/admin/dashboard"
     || path.startsWith("/admin/budgets")
@@ -127,14 +127,14 @@ export default function App() {
   const [adminError, setAdminError] = useState("");
   const [month, setMonth] = useState(() => monthFromSearch(location.search) ?? new Date());
   const [transactionFilters, setTransactionFilters] = useState<TransactionFilters>({
-    query: "", kind: "", account_id: "", category_id: "", tag: "", unclassified: false, date_from: "", date_to: "", page: 1, page_size: 25,
+    query: "", kind: "", account_id: "", category_id: "", tag: "", unclassified: false, unreconciled_only: false, date_from: "", date_to: "", page: 1, page_size: 25,
     sort_by: "date", sort_order: "desc",
   });
   const [financeEditor, setFinanceEditor] = useState<FinanceEditor | null>(null);
   const [importingTransactions, setImportingTransactions] = useState(false);
   const currentMonthKey = monthStartKey(month);
   const isRecurringFinanceRoute = /^\/(?:admin\/)?transactions\/recurring(?:\/|$)/.test(pathname);
-  const isFinanceRoute = /^\/(?:budgets|categories|transactions|accounts|reports)(?:\/|$)/.test(pathname)
+  const isFinanceRoute = /^\/(?:budgets|categories|transactions|accounts|reports|close)(?:\/|$)/.test(pathname)
     || /^\/admin\/(?:dashboard|budgets|categories|transactions|accounts|reports)(?:\/|$)/.test(pathname);
   const needsArchivedCategories = /^\/(?:categories|budgets)(?:\/|$)/.test(pathname)
     || /^\/admin\/(?:budgets|categories)(?:\/|$)/.test(pathname);
@@ -146,7 +146,7 @@ export default function App() {
     enabled: Boolean(account && transactionEditorId),
     queryFn: async ({ signal }) => {
       const filters: TransactionFilters = {
-        query: "", kind: "", account_id: "", category_id: "", tag: "", unclassified: false, date_from: "", date_to: "",
+        query: "", kind: "", account_id: "", category_id: "", tag: "", unclassified: false, unreconciled_only: false, date_from: "", date_to: "",
         page: 1, page_size: 100, sort_by: "", sort_order: "desc",
       };
       const first = await financeApi.transactions(currentMonthKey, filters, signal);
@@ -181,6 +181,7 @@ export default function App() {
       movements: "/transactions",
       accounts: "/accounts",
       reports: "/reports",
+      close: "/close",
     };
     navigate(paths[view]);
   }
@@ -465,6 +466,7 @@ export default function App() {
       }
       await queryClient.invalidateQueries({ queryKey: ["finance-accounts"] });
       await queryClient.invalidateQueries({ queryKey: ["finance-transactions"] });
+      await queryClient.invalidateQueries({ queryKey: ["financial-alerts"] });
       successMessage = input.item ? "accountUpdated" : "accountCreated";
     } else if (input.kind === "allocation") {
       const allocations = (overview?.categories ?? []).filter((line) => !line.category.archived).map((line) => ({
@@ -517,6 +519,7 @@ export default function App() {
       await financeApi.archiveAccount(activeFinanceEditor.item.id);
       await queryClient.invalidateQueries({ queryKey: ["finance-accounts"] });
       await queryClient.invalidateQueries({ queryKey: ["finance-accounts", "archived"] });
+      await queryClient.invalidateQueries({ queryKey: ["financial-alerts"] });
       setTransactionFilters((current) => current.account_id === activeFinanceEditor.item.id ? { ...current, account_id: "", page: 1 } : current);
       toast.success(t("accountArchived"));
     } else if (activeFinanceEditor?.kind === "confirm-archive-category") {
@@ -537,6 +540,7 @@ export default function App() {
     await financeApi.restoreAccount(item.id);
     await queryClient.invalidateQueries({ queryKey: ["finance-accounts"] });
     await queryClient.invalidateQueries({ queryKey: ["finance-accounts", "archived"] });
+    await queryClient.invalidateQueries({ queryKey: ["financial-alerts"] });
     toast.success(t("accountRestored"));
   }
 
@@ -570,6 +574,7 @@ export default function App() {
     await queryClient.invalidateQueries({ queryKey: ["finance-month", currentMonthKey] });
     await queryClient.invalidateQueries({ queryKey: ["finance-transactions"] });
     await queryClient.invalidateQueries({ queryKey: ["savings-goals"] });
+    await queryClient.invalidateQueries({ queryKey: ["financial-alerts"] });
   }
 
   async function copyPreviousMonthPlan(targetMonth: string, sourcePlan: BudgetPlanLine[]) {
@@ -582,6 +587,7 @@ export default function App() {
       }));
     await financeApi.saveAllocations(targetMonth, allocations);
     await queryClient.invalidateQueries({ queryKey: ["finance-month", targetMonth] });
+    await queryClient.invalidateQueries({ queryKey: ["financial-alerts"] });
     toast.success(t("copyPlanSuccess"));
   }
 
@@ -613,6 +619,7 @@ export default function App() {
   function renderFinanceWorkspace(currentAccount: Account, embedded = false, view: FinanceView = "all", onNavigateView?: (view: FinanceView) => void) {
     if (isFinanceEditorRoute && !activeFinanceEditor) return <div className="finance-form-error" role="alert">{t("financeEditorNotFound")}</div>;
     if (importingTransactions) return <TransactionImportPage
+      accountId={currentAccount.id}
       accounts={financialAccounts}
       categories={financeCategories}
       currency={overview?.currency ?? "EUR"}
@@ -646,14 +653,30 @@ export default function App() {
       transactionFilters={transactionFilters}
        onTransactionFiltersChange={(update) => setTransactionFilters((current) => ({ ...current, ...update, page: 1 }))}
        onTransactionPageChange={(page) => setTransactionFilters((current) => ({ ...current, page }))}
-       onOpenMovements={() => {
+        onOpenMovements={() => {
+           if (embedded && currentAccount.role === ACCOUNT_ROLE.ADMIN) navigateAdminPage("movements");
+          else if (pathname === "/close") navigate("/transactions");
+          else requestAnimationFrame(() => document.getElementById("transaction-history")?.scrollIntoView({ behavior: "smooth" }));
+        }}
+        onOpenUnclassified={() => {
+          setTransactionFilters((current) => ({ ...current, unclassified: true, unreconciled_only: false, page: 1 }));
           if (embedded && currentAccount.role === ACCOUNT_ROLE.ADMIN) navigateAdminPage("movements");
-         else requestAnimationFrame(() => document.getElementById("transaction-history")?.scrollIntoView({ behavior: "smooth" }));
-       }}
+          else navigate("/transactions");
+        }}
+        onOpenUnreconciled={() => {
+          setTransactionFilters((current) => ({ ...current, unclassified: false, unreconciled_only: true, page: 1 }));
+          if (embedded && currentAccount.role === ACCOUNT_ROLE.ADMIN) navigateAdminPage("movements");
+          else navigate("/transactions");
+        }}
+        onOpenBudgets={() => {
+          if (embedded && currentAccount.role === ACCOUNT_ROLE.ADMIN) navigateAdminPage("budgets");
+          else navigate("/budgets");
+        }}
        incomeMinor={overview?.income_minor ?? 0}
         expenseMinor={overview?.expense_minor ?? 0}
         unconvertedTransactionsCount={overview?.unconverted_transactions_count ?? 0}
-      currency={overview?.currency ?? "EUR"}
+       currency={overview?.currency ?? "EUR"}
+       overview={overview}
        month={month}
        onMoveMonth={(offset) => {
          const nextMonth = new Date(month.getFullYear(), month.getMonth() + offset, 1);
@@ -808,6 +831,7 @@ export default function App() {
     <Route path="/transactions/*" element={renderUserRoute("movements")} />
     <Route path="/accounts/*" element={renderUserRoute("accounts")} />
     <Route path="/reports" element={renderUserRoute("reports")} />
+    <Route path="/close" element={renderUserRoute("close")} />
     <Route path="*" element={<Navigate to="/budgets" replace />} />
   </Routes>;
 }

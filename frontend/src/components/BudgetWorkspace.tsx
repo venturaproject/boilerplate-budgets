@@ -3,7 +3,7 @@ import { flexRender, getCoreRowModel, getPaginationRowModel, getSortedRowModel, 
 import { keepPreviousData, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { lazy, Suspense, useCallback, useEffect, useMemo, useState, type FormEvent } from "react";
 import type { DateRange } from "react-day-picker";
-import type { Account, BudgetCategory, BudgetPlanLine, FinancialAccount, FinancialTransaction, RecurringTransaction, TransactionFilters } from "../types";
+import type { Account, BudgetCategory, BudgetPlanLine, FinancialAccount, FinancialTransaction, MonthOverview, RecurringTransaction, TransactionFilters } from "../types";
 import { useI18n, type MessageKey } from "../i18n";
 import { financeApi } from "../services/finance-api";
 import { toast } from "sonner";
@@ -24,11 +24,12 @@ import { Badge } from "./ui/badge";
 import { Checkbox } from "./ui/checkbox";
 import { MonthSelector } from "./MonthSelector";
 import { RecurringTransactionsPanel } from "./RecurringTransactionsPanel";
+import { MonthlyClose } from "./MonthlyClose";
 
 const DeferredFinancialSummary = lazy(() => import("./DeferredFinancialSummary").then((module) => ({ default: module.DeferredFinancialSummary })));
 const FinancialReports = lazy(() => import("./FinancialReports").then((module) => ({ default: module.FinancialReports })));
 
-export type FinanceView = "all" | "budgets" | "categories" | "movements" | "accounts" | "reports";
+export type FinanceView = "all" | "budgets" | "categories" | "movements" | "accounts" | "reports" | "close";
 
 function dateFromIso(value: string): Date | undefined {
   if (!value) return undefined;
@@ -52,10 +53,14 @@ interface BudgetWorkspaceProps {
   onTransactionFiltersChange: (update: Partial<TransactionFilters>) => void;
   onTransactionPageChange: (page: number) => void;
   onOpenMovements: () => void;
+  onOpenUnclassified: () => void;
+  onOpenUnreconciled: () => void;
+  onOpenBudgets: () => void;
   incomeMinor: number;
   expenseMinor: number;
   unconvertedTransactionsCount: number;
   currency: string;
+  overview?: MonthOverview | null;
   month: Date;
   onMoveMonth: (months: number) => void;
   onAddCategory: () => void;
@@ -90,7 +95,7 @@ interface BudgetWorkspaceProps {
 
 const localizedCategoryNames = ["Vivienda", "Alimentación", "Transporte", "Restaurantes", "Suscripciones", "Salud", "Ocio"];
 
-export function BudgetWorkspace({ account, categories, recurringTransactions, accounts, archivedAccounts, archivedCategories, allCategories, transactionFilters, onTransactionFiltersChange, onTransactionPageChange, onOpenMovements, incomeMinor, expenseMinor, unconvertedTransactionsCount, currency, month, onMoveMonth, onAddCategory, onEditCategory, onArchiveCategory, onRestoreCategory, onAddAccount, onEditAccount, onArchiveAccount, onRestoreAccount, onEditAllocation, onCopyPreviousMonthPlan, onAddTransaction, onEditTransaction, onDeleteTransaction, onExportTransactions, onExportRecurringTransactions, onImportTransactions, transactionSection, onNavigateTransactionSection, onAddRecurringTransaction, onEditRecurringTransaction, onRecordRecurringTransaction, onSkipRecurringTransaction, onToggleRecurring, recurringUpdatePending, onLogout, embedded = false, view = "all", onNavigateView }: BudgetWorkspaceProps) {
+export function BudgetWorkspace({ account, categories, recurringTransactions, accounts, archivedAccounts, archivedCategories, allCategories, transactionFilters, onTransactionFiltersChange, onTransactionPageChange, onOpenMovements, onOpenUnclassified, onOpenUnreconciled, onOpenBudgets, incomeMinor, expenseMinor, unconvertedTransactionsCount, currency, overview, month, onMoveMonth, onAddCategory, onEditCategory, onArchiveCategory, onRestoreCategory, onAddAccount, onEditAccount, onArchiveAccount, onRestoreAccount, onEditAllocation, onCopyPreviousMonthPlan, onAddTransaction, onEditTransaction, onDeleteTransaction, onExportTransactions, onExportRecurringTransactions, onImportTransactions, transactionSection, onNavigateTransactionSection, onAddRecurringTransaction, onEditRecurringTransaction, onRecordRecurringTransaction, onSkipRecurringTransaction, onToggleRecurring, recurringUpdatePending, onLogout, embedded = false, view = "all", onNavigateView }: BudgetWorkspaceProps) {
   const { language, t } = useI18n();
   const [exporting, setExporting] = useState(false);
   const [exportError, setExportError] = useState("");
@@ -149,7 +154,7 @@ export function BudgetWorkspace({ account, categories, recurringTransactions, ac
   const transactionTotal = movementQuery.data?.total ?? 0;
   const transactionPage = movementQuery.data?.page ?? transactionFilters.page;
   const transactionTotalPages = movementQuery.data?.total_pages ?? 0;
-  const advancedFilterCount = [transactionFilters.account_id, transactionFilters.category_id, transactionFilters.tag, transactionFilters.date_from, transactionFilters.date_to].filter(Boolean).length;
+  const advancedFilterCount = [transactionFilters.account_id, transactionFilters.category_id, transactionFilters.tag, transactionFilters.date_from, transactionFilters.date_to, transactionFilters.unreconciled_only ? "unreconciled" : ""].filter(Boolean).length;
   const planned = categories.reduce((sum, item) => sum + item.planned_minor, 0);
   const carryoverTotal = categories.reduce((sum, item) => sum + item.carryover_minor, 0);
   const spent = categories.reduce((sum, item) => sum + item.spent_minor, 0);
@@ -176,6 +181,7 @@ export function BudgetWorkspace({ account, categories, recurringTransactions, ac
     transactionFilters.category_id,
     transactionFilters.tag,
     transactionFilters.unclassified,
+    transactionFilters.unreconciled_only,
     transactionFilters.date_from,
     transactionFilters.date_to,
   ]);
@@ -456,13 +462,14 @@ export function BudgetWorkspace({ account, categories, recurringTransactions, ac
     <Main className="user-main">
        {!embedded && <header className="user-header"><div className="breadcrumbs">{transactionSection === "recurring" ? t("recurringTransactions") : <>{t("budgetTitle")} <span>/</span> <b>{monthLabel}</b></>}</div><div className="user-header-actions"><NotificationCenter /><LanguageSwitcher /><div className="header-avatar" title={account.display_name}>{initials(account.display_name)}</div></div></header>}
       <div className="budget-content">
-         <div className="page-heading"><div><p className="eyebrow">{t("planning")}</p><h1>{view === "movements" ? t("movements") : view === "accounts" ? t("accounts") : view === "reports" ? t("financialReports") : view === "categories" ? t("categories") : t("budgetTitle")}</h1><p className="subtitle">{view === "movements" ? t("transactionHistory") : view === "accounts" ? t("accountBalances") : view === "reports" ? t("financialReportsDescription") : view === "categories" ? t("manageCategoriesDescription") : t("budgetSubtitle")}</p></div></div>
-          {(view === "budgets" || view === "categories" || view === "all" || (view === "movements" && transactionSection !== "recurring")) && <MonthSelector
+          <div className="page-heading"><div><p className="eyebrow">{t("planning")}</p><h1>{view === "close" ? t("monthlyClose") : view === "movements" ? t("movements") : view === "accounts" ? t("accounts") : view === "reports" ? t("financialReports") : view === "categories" ? t("categories") : t("budgetTitle")}</h1><p className="subtitle">{view === "close" ? t("monthlyCloseDescription") : view === "movements" ? t("transactionHistory") : view === "accounts" ? t("accountBalances") : view === "reports" ? t("financialReportsDescription") : view === "categories" ? t("manageCategoriesDescription") : t("budgetSubtitle")}</p></div></div>
+          {(view === "budgets" || view === "close" || view === "categories" || view === "all" || (view === "movements" && transactionSection !== "recurring")) && <MonthSelector
             month={month}
             locale={locale}
             onSelectMonth={(selectedMonth) => onMoveMonth((selectedMonth.getFullYear() - month.getFullYear()) * 12 + selectedMonth.getMonth() - month.getMonth())}
-            onCurrentMonth={resetMonth}
-          />}
+           onCurrentMonth={resetMonth}
+           />}
+          {view === "close" && <MonthlyClose month={monthStart} overview={overview} onOpenUnclassified={onOpenUnclassified} onOpenUnreconciled={onOpenUnreconciled} onOpenBudgets={onOpenBudgets} />}
           {!embedded && unconvertedTransactionsCount > 0 && (view === "budgets" || view === "all") && <div role="status" className="mb-4 rounded-lg border border-amber-300 bg-amber-50 px-4 py-3 text-sm text-amber-950">{t("historicalTransactionsNeedConversion").replace("{count}", String(unconvertedTransactionsCount))}</div>}
           <section className="summary-grid" hidden={view !== "budgets" && view !== "all"}>
             <article className="summary-card"><div className="card-top"><span>{t("incomePlanned")}</span><span className="metric-icon green"><ArrowDownLeft size={17} /></span></div><strong>{formatMoney(incomeMinor)}</strong><small className="muted">{t("incomeDescription")}</small><div className="mini-track"><i className="track-green" style={{ width: "100%" }} /></div><div className="balance-note">{t("incomeRecordedNote")} <span>↗</span></div></article>
@@ -537,15 +544,20 @@ export function BudgetWorkspace({ account, categories, recurringTransactions, ac
            <Card id="transaction-history" className="mt-5" hidden={(view !== "movements" && view !== "all") || (view === "movements" && transactionSection !== "transactions")}>
             <CardHeader className="flex flex-col gap-4 border-b border-zinc-200 pb-5 sm:flex-row sm:items-center sm:justify-between">
               <div>
-                 <CardTitle className="text-base">{transactionFilters.unclassified ? t("unclassifiedInbox") : t("movements")}</CardTitle>
+                  <CardTitle className="text-base">{transactionFilters.unclassified ? t("unclassifiedInbox") : transactionFilters.unreconciled_only ? t("unreconciledTransactions") : t("movements")}</CardTitle>
                  <CardDescription className="mt-1">{monthLabel} · {movementQuery.isPending ? t("loadingMovements") : `${transactionTotal} ${t("results")}`}{transactionFilters.unclassified && <> · {t("classificationSuggestionsExplanation")}</>}</CardDescription>
               </div>
               <div className="flex flex-wrap items-center gap-2">
                 <Button type="button" variant={transactionFilters.unclassified ? "default" : "outline"} onClick={() => onTransactionFiltersChange({
                   unclassified: !transactionFilters.unclassified,
+                  unreconciled_only: false,
                   category_id: "",
                   kind: "",
                 })}>{t("unclassifiedInbox")}{transactionFilters.unclassified && transactionTotal > 0 && <Badge variant="secondary">{transactionTotal}</Badge>}</Button>
+                <Button type="button" variant={transactionFilters.unreconciled_only ? "default" : "outline"} onClick={() => onTransactionFiltersChange({
+                  unreconciled_only: !transactionFilters.unreconciled_only,
+                  unclassified: false,
+                })}>{t("unreconciledTransactions")}{transactionFilters.unreconciled_only && transactionTotal > 0 && <Badge variant="secondary">{transactionTotal}</Badge>}</Button>
                 <Button type="button" variant="outline" onClick={onImportTransactions}>{t("importCsv")}</Button>
                 <Button type="button" onClick={onAddTransaction}><Plus />{t("addMovement")}</Button>
               </div>
@@ -625,6 +637,16 @@ export function BudgetWorkspace({ account, categories, recurringTransactions, ac
                     </div>
                     <div className="grid gap-4 p-4">
                       <div className="grid gap-2">
+                        <Label htmlFor="movement-reconciliation">{t("reconciliationStatus")}</Label>
+                        <Select value={transactionFilters.unreconciled_only ? "unreconciled" : "all"} onValueChange={(value) => onTransactionFiltersChange({ unreconciled_only: value === "unreconciled" })}>
+                          <SelectTrigger id="movement-reconciliation"><SelectValue /></SelectTrigger>
+                          <SelectContent>
+                            <SelectItem value="all">{t("allTransactions")}</SelectItem>
+                            <SelectItem value="unreconciled">{t("unreconciledTransactions")}</SelectItem>
+                          </SelectContent>
+                        </Select>
+                      </div>
+                      <div className="grid gap-2">
                         <Label htmlFor="movement-account">{t("accounts")}</Label>
                         <Select value={transactionFilters.account_id || "all"} onValueChange={(value) => onTransactionFiltersChange({ account_id: value === "all" ? "" : value })}>
                           <SelectTrigger id="movement-account"><SelectValue /></SelectTrigger>
@@ -670,7 +692,7 @@ export function BudgetWorkspace({ account, categories, recurringTransactions, ac
                       </div>
                     </div>
                     {advancedFilterCount > 0 && <div className="border-t border-zinc-200 p-2">
-                      <Button type="button" variant="ghost" size="sm" className="w-full text-zinc-500" onClick={() => onTransactionFiltersChange({ account_id: "", category_id: "", tag: "", date_from: "", date_to: "" })}>
+                      <Button type="button" variant="ghost" size="sm" className="w-full text-zinc-500" onClick={() => onTransactionFiltersChange({ account_id: "", category_id: "", tag: "", date_from: "", date_to: "", unreconciled_only: false })}>
                         <X />{t("clearFilters")}
                       </Button>
                     </div>}
@@ -833,6 +855,7 @@ function UserSidebar({ account, collapsed, onToggle, onLogout, view, onNavigateV
     <div className="workspace"><div className="workspace-avatar">{t("workspace").slice(0, 1)}</div><span><b>{t("workspace")}</b><small>{t("personalFinance")}</small></span><ChevronDown size={15} /></div>
     <nav id="budgets-primary-navigation" className="user-nav" aria-label={t("primaryNavigation")}>
       <p className="nav-label">{t("general").toUpperCase()}</p>
+      <button type="button" className={`nav-item${view === "close" ? " selected" : ""}`} aria-current={view === "close" ? "page" : undefined} aria-label={t("monthlyClose")} title={collapsed ? t("monthlyClose") : undefined} data-tooltip={collapsed ? t("monthlyClose") : undefined} onClick={() => onNavigateView?.("close")}><CalendarDays size={17} /><span>{t("monthlyClose")}</span></button>
       <button type="button" className={`nav-item${view === "budgets" ? " selected" : ""}`} aria-current={view === "budgets" ? "page" : undefined} aria-label={t("budgets")} title={collapsed ? t("budgets") : undefined} data-tooltip={collapsed ? t("budgets") : undefined} onClick={() => onNavigateView?.("budgets")}><CalendarDays size={17} /><span>{t("budgets")}</span></button>
         <button type="button" className={`nav-item${view === "movements" ? " selected" : ""}`} aria-current={view === "movements" ? "page" : undefined} title={collapsed ? t("movements") : undefined} aria-label={t("movements")} data-tooltip={collapsed ? t("movements") : undefined} onClick={() => onNavigateView?.("movements")}><ArrowLeft size={17} /><span>{t("movements")}</span></button>
        <button type="button" className={`nav-item${view === "accounts" ? " selected" : ""}`} aria-current={view === "accounts" ? "page" : undefined} title={collapsed ? t("accounts") : undefined} aria-label={t("accounts")} data-tooltip={collapsed ? t("accounts") : undefined} onClick={() => onNavigateView?.("accounts")}><Wallet size={17} /><span>{t("accounts")}</span></button>

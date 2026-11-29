@@ -61,10 +61,13 @@ pub(in crate::infrastructure::http) async fn create_savings_goal(
         .finance
         .create_savings_goal(
             user_id,
-            &input.name,
-            input.category_id,
-            input.target_minor,
-            input.target_date,
+            SavingsGoalDraft {
+                name: input.name,
+                category_id: input.category_id,
+                target_minor: input.target_minor,
+                monthly_contribution_minor: input.monthly_contribution_minor,
+                target_date: input.target_date,
+            },
         )
         .await
         .map_err(FinanceApiError::Finance)?;
@@ -83,10 +86,13 @@ pub(in crate::infrastructure::http) async fn update_savings_goal(
         .update_savings_goal(
             user_id,
             id,
-            &input.name,
-            input.category_id,
-            input.target_minor,
-            input.target_date,
+            SavingsGoalDraft {
+                name: input.name,
+                category_id: input.category_id,
+                target_minor: input.target_minor,
+                monthly_contribution_minor: input.monthly_contribution_minor,
+                target_date: input.target_date,
+            },
         )
         .await
         .map(SavingsGoalResponse::from)

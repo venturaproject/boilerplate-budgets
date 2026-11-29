@@ -1,8 +1,12 @@
 import { useQuery } from "@tanstack/react-query";
 import { useState } from "react";
+import { enGB } from "date-fns/locale/en-GB";
+import { es } from "date-fns/locale/es";
+import type { Debt } from "../types";
 import { useI18n } from "../i18n";
 import { financeApi } from "../services/finance-api";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "./ui/card";
+import { Calendar } from "./ui/calendar";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "./ui/select";
 
 const dayOptions = [30, 60, 90] as const;
@@ -14,6 +18,14 @@ export function CashFlowForecast() {
     queryKey: ["finance-cash-flow", days],
     queryFn: ({ signal }) => financeApi.cashFlowForecast(days, signal),
   });
+  const debtsQuery = useQuery({
+    queryKey: ["financial-debts"],
+    queryFn: financeApi.debts,
+  });
+  const [selectedDay, setSelectedDay] = useState(() => {
+    const now = new Date();
+    return `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, "0")}-${String(now.getDate()).padStart(2, "0")}`;
+  });
   const forecast = query.data;
   const locale = language === "es" ? "es-ES" : "en-GB";
   const date = (value: string) => new Intl.DateTimeFormat(locale, { dateStyle: "medium" })
@@ -23,6 +35,31 @@ export function CashFlowForecast() {
     currency,
   }).format(minor / 100);
   const accountById = new Map(forecast?.accounts.map((account) => [account.account_id, account]) ?? []);
+  const scheduledItems = forecast ? [
+    ...forecast.occurrences.map((item) => ({
+      key: `${item.recurring_id}-${item.due_on}`,
+      date: item.due_on,
+      title: item.note || t(item.kind === "income" ? "incomeType" : item.kind === "expense" ? "expenseType" : "transferType"),
+      detail: accountById.get(item.account_id)?.account_name ?? "",
+      amount: item.amount_minor,
+      currency: accountById.get(item.account_id)?.currency ?? "EUR",
+      debt: false,
+    })),
+    ...(debtsQuery.data ?? [])
+      .filter((debt: Debt) => debt.due_date && debt.due_date >= forecast.from && debt.due_date <= forecast.through)
+      .map((debt: Debt) => ({
+        key: `debt-${debt.id}-${debt.due_date}`,
+        date: debt.due_date!,
+        title: debt.name,
+        detail: t("debtDueMinimum"),
+        amount: debt.minimum_payment_minor,
+        currency: debt.currency,
+        debt: true,
+      })),
+  ].sort((a, b) => a.date.localeCompare(b.date) || a.title.localeCompare(b.title)) : [];
+  const scheduledDates = [...new Set(scheduledItems.map((item) => item.date))]
+    .map((value) => new Date(`${value}T12:00:00`));
+  const selectedItems = scheduledItems.filter((item) => item.date === selectedDay);
 
   return (
     <Card>
@@ -62,25 +99,40 @@ export function CashFlowForecast() {
                     </div>
                   ))}
                 </div>
-                <div className="grid gap-2">
-                  <h3 className="text-sm font-semibold">{t("forecastScheduledItems")}</h3>
-                  {forecast.occurrences.length === 0
-                    ? <p className="text-sm text-zinc-500">{t("forecastNoScheduledItems")}</p>
-                    : forecast.occurrences.map((item, index) => {
-                      const account = accountById.get(item.account_id);
-                      const destination = item.transfer_account_id
-                        ? accountById.get(item.transfer_account_id)?.account_name
-                        : undefined;
-                      return (
-                        <div key={`${item.recurring_id}-${item.due_on}-${index}`} className="flex flex-wrap items-center justify-between gap-2 border-t border-zinc-100 py-2 text-sm">
-                          <span className="min-w-0">
-                            <span className="font-medium">{item.note || t(item.kind === "income" ? "incomeType" : item.kind === "expense" ? "expenseType" : "transferType")}</span>
-                            <span className="ml-2 text-xs text-zinc-500">{date(item.due_on)} · {account?.account_name ?? ""}{destination ? ` → ${destination}` : ""}</span>
-                          </span>
-                          <span className="font-medium tabular-nums">{money(item.amount_minor, account?.currency ?? "EUR")}</span>
-                        </div>
-                      );
-                    })}
+                {debtsQuery.isError && <p role="alert" className="text-sm text-rose-700">{t("debtLoadError")}</p>}
+                <div className="grid gap-4 lg:grid-cols-[auto_minmax(0,1fr)]">
+                  <div className="w-fit rounded-lg border border-zinc-200 bg-white">
+                    <Calendar
+                      mode="single"
+                      locale={language === "es" ? es : enGB}
+                      selected={new Date(`${selectedDay}T12:00:00`)}
+                      onSelect={(value) => {
+                        if (value) setSelectedDay(`${value.getFullYear()}-${String(value.getMonth() + 1).padStart(2, "0")}-${String(value.getDate()).padStart(2, "0")}`);
+                      }}
+                      modifiers={{ scheduled: scheduledDates }}
+                      labels={{
+                        labelPrevious: () => t("previousMonth"),
+                        labelNext: () => t("nextMonth"),
+                      }}
+                    />
+                  </div>
+                  <div className="min-w-0">
+                    <h3 className="mb-2 text-sm font-semibold">{t("forecastScheduledItems")}</h3>
+                    {selectedItems.length === 0
+                      ? <p className="rounded-lg bg-zinc-50 px-3 py-4 text-sm text-zinc-500">{t("calendarNoItemsForDay")}</p>
+                      : <div className="divide-y divide-zinc-100 rounded-lg border border-zinc-200">
+                        {selectedItems.map((item) => (
+                          <div key={item.key} className="flex flex-wrap items-center justify-between gap-2 px-3 py-3 text-sm">
+                            <span className="min-w-0">
+                              <span className="block truncate font-medium">{item.title}</span>
+                              <span className="mt-0.5 block text-xs text-zinc-500">{date(item.date)} · {item.detail}{item.debt ? ` · ${t("indicativeNoPayment")}` : ""}</span>
+                            </span>
+                            <span className="font-medium tabular-nums">{money(item.amount, item.currency)}</span>
+                          </div>
+                        ))}
+                      </div>}
+                    <p className="mt-2 text-xs text-zinc-500">{t("calendarLegend")}</p>
+                  </div>
                 </div>
                 <p className="text-xs text-zinc-500">{t("cashFlowForecastCaveat")}</p>
               </>

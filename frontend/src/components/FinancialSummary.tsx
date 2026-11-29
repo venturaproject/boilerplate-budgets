@@ -27,6 +27,16 @@ export interface FinancialSummaryProps {
 
 const FALLBACK_COLORS = ["#6366f1", "#10b981", "#f59e0b", "#ef4444", "#06b6d4", "#8b5cf6"];
 
+function estimateSavingsGoalDate(targetMinor: number, progressMinor: number, monthlyMinor: number): Date | null {
+  if (monthlyMinor <= 0 || progressMinor >= targetMinor) return null;
+  const remaining = BigInt(targetMinor) - BigInt(progressMinor);
+  const contribution = BigInt(monthlyMinor);
+  const months = (remaining + contribution - 1n) / contribution;
+  if (months > 1200n) return null;
+  const now = new Date();
+  return new Date(now.getFullYear(), now.getMonth() + Number(months), 1);
+}
+
 export function FinancialSummary({
   accountId,
   month,
@@ -129,16 +139,18 @@ export function FinancialSummary({
     budget_warning_percent: string;
     account_balance_thresholds: Record<string, string>;
   } | null>(null);
-  const [goalForm, setGoalForm] = useState<{ id?: string; name: string; category_id: string; target: string; target_date: string } | null>(null);
+  const [goalForm, setGoalForm] = useState<{ id?: string; name: string; category_id: string; target: string; monthly_contribution: string; target_date: string } | null>(null);
   const saveGoal = useMutation({
     mutationFn: async () => {
       if (!goalForm) throw new Error("Savings goal form is closed");
       const targetMinor = parseMinorUnits(goalForm.target);
-      if (targetMinor === null || targetMinor <= 0) throw new Error("invalid_money_amount");
+      const monthlyContributionMinor = parseMinorUnits(goalForm.monthly_contribution);
+      if (targetMinor === null || targetMinor <= 0 || monthlyContributionMinor === null || monthlyContributionMinor < 0) throw new Error("invalid_money_amount");
       const input = {
         name: goalForm.name.trim(),
         category_id: goalForm.category_id,
         target_minor: targetMinor,
+        monthly_contribution_minor: monthlyContributionMinor,
         target_date: goalForm.target_date || null,
       };
       return goalForm.id
@@ -228,9 +240,62 @@ export function FinancialSummary({
     && saveAlertSettings.error.message === "invalid_alert_settings"
     ? t("invalidAlertSettings")
     : t("alertSettingsError");
+  const netWorthByCurrency = useMemo(() => {
+    const totals = new Map<string, { assets: number; liabilities: number }>();
+    for (const account of financialAccountsQuery.data ?? []) {
+      const current = totals.get(account.currency) ?? { assets: 0, liabilities: 0 };
+      current.assets += account.current_balance_minor;
+      totals.set(account.currency, current);
+    }
+    for (const debt of debtsQuery.data ?? []) {
+      const current = totals.get(debt.currency) ?? { assets: 0, liabilities: 0 };
+      current.liabilities += debt.balance_minor;
+      totals.set(debt.currency, current);
+    }
+    return [...totals.entries()]
+      .map(([currencyCode, value]) => ({ currencyCode, ...value, net: value.assets - value.liabilities }))
+      .sort((a, b) => a.currencyCode.localeCompare(b.currencyCode));
+  }, [debtsQuery.data, financialAccountsQuery.data]);
+  const formatNetWorthMoney = (minor: number, currencyCode: string) =>
+    new Intl.NumberFormat(locale, { style: "currency", currency: currencyCode }).format(minor / 100);
 
   return (
     <section className="bo-financial-summary grid gap-5 xl:grid-cols-[minmax(0,1.6fr)_minmax(18rem,1fr)]" aria-label={t("financialSummary")}>
+      <Card className="min-w-0 xl:col-span-2">
+        <CardHeader className="flex-row flex-wrap items-center gap-x-3 gap-y-1 space-y-0 px-4 py-3 sm:px-5">
+          <CardTitle className="text-sm">{t("netWorth")}</CardTitle>
+          <CardDescription className="text-xs">{t("netWorthDescription")}</CardDescription>
+        </CardHeader>
+        <CardContent className="grid gap-2 px-4 pb-3 sm:px-5">
+          {financialAccountsQuery.isError || debtsQuery.isError
+            ? <p role="alert" className="text-sm text-rose-700">{t("netWorthLoadError")}</p>
+              : financialAccountsQuery.isPending || debtsQuery.isPending
+              ? <p role="status" className="py-1 text-sm text-zinc-500">{t("loading")}</p>
+              : netWorthByCurrency.length === 0
+                ? <p className="py-1 text-sm text-zinc-500">{t("noNetWorthData")}</p>
+                : <div className="grid gap-2">
+                  {netWorthByCurrency.map(({ currencyCode, assets, liabilities, net }) => (
+                    <article key={currencyCode} className="grid grid-cols-[0.65fr_repeat(3,minmax(0,1fr))] items-center gap-2 rounded-md border border-zinc-200 px-3 py-2">
+                      <div className="min-w-0">
+                        <p className="text-[11px] font-semibold uppercase tracking-wide text-zinc-500">{currencyCode}</p>
+                      </div>
+                      <div className="min-w-0">
+                        <p className="truncate text-[11px] text-zinc-500">{t("netWorth")}</p>
+                        <p className={`truncate text-sm font-semibold tabular-nums ${net < 0 ? "text-rose-700" : "text-zinc-900"}`}>{formatNetWorthMoney(net, currencyCode)}</p>
+                      </div>
+                      <div className="min-w-0">
+                        <p className="truncate text-[11px] text-zinc-500">{t("assets")}</p>
+                        <p className="truncate text-sm font-medium tabular-nums text-zinc-800">{formatNetWorthMoney(assets, currencyCode)}</p>
+                      </div>
+                      <div className="min-w-0">
+                        <p className="truncate text-[11px] text-zinc-500">{t("liabilities")}</p>
+                        <p className="truncate text-sm font-medium tabular-nums text-zinc-800">{formatNetWorthMoney(liabilities, currencyCode)}</p>
+                      </div>
+                    </article>
+                  ))}
+                </div>}
+        </CardContent>
+      </Card>
       <Card className="min-w-0 xl:col-span-2">
         <CardHeader className="flex-row items-start justify-between gap-3 pb-3">
           <div className="grid gap-1.5">
@@ -333,7 +398,7 @@ export function FinancialSummary({
           </div>
           {!goalForm && availableGoalCategories.length > 0 && <Button type="button" variant="outline" size="sm" onClick={() => {
             const category = availableGoalCategories[0].category;
-            setGoalForm({ name: category.name, category_id: category.id, target: "", target_date: "" });
+            setGoalForm({ name: category.name, category_id: category.id, target: "", monthly_contribution: "0", target_date: "" });
             saveGoal.reset();
           }}><Plus />{t("createSavingsGoal")}</Button>}
         </CardHeader>
@@ -360,6 +425,11 @@ export function FinancialSummary({
               <p className="text-xs text-zinc-500">{t("savingsGoalCurrency").replace("{currency}", currency)}</p>
             </div>
             <div className="grid gap-2">
+              <Label htmlFor="savings-goal-monthly-contribution">{t("monthlySavingsContribution")}</Label>
+              <Input id="savings-goal-monthly-contribution" type="number" required min="0" step="0.01" inputMode="decimal" value={goalForm.monthly_contribution} onChange={(event) => setGoalForm({ ...goalForm, monthly_contribution: event.target.value })} />
+              <p className="text-xs text-zinc-500">{t("monthlyContributionEstimateOnly")}</p>
+            </div>
+            <div className="grid gap-2">
               <Label htmlFor="savings-goal-date">{t("savingsGoalDeadline")}</Label>
               <Input id="savings-goal-date" type="date" value={goalForm.target_date} onChange={(event) => setGoalForm({ ...goalForm, target_date: event.target.value })} />
             </div>
@@ -379,6 +449,7 @@ export function FinancialSummary({
                   {savingsGoals.map((goal: SavingsGoal) => {
                     const progress = Math.min(100, goal.progress_minor / goal.target_minor * 100);
                     const goalMoney = new Intl.NumberFormat(locale, { style: "currency", currency: goal.currency, maximumFractionDigits: 0 });
+                    const estimatedDate = estimateSavingsGoalDate(goal.target_minor, goal.progress_minor, goal.monthly_contribution_minor);
                     return <article key={goal.id} className="min-w-0 rounded-lg border border-zinc-200 p-4">
                       <div className="flex items-start justify-between gap-3">
                         <div className="min-w-0">
@@ -387,7 +458,7 @@ export function FinancialSummary({
                         </div>
                         <div className="flex shrink-0 gap-1">
                           <Button type="button" variant="ghost" size="icon" aria-label={`${t("edit")} ${goal.name}`} onClick={() => {
-                            setGoalForm({ id: goal.id, name: goal.name, category_id: goal.category_id, target: formatMinorUnits(goal.target_minor), target_date: goal.target_date ?? "" });
+                            setGoalForm({ id: goal.id, name: goal.name, category_id: goal.category_id, target: formatMinorUnits(goal.target_minor), monthly_contribution: formatMinorUnits(goal.monthly_contribution_minor), target_date: goal.target_date ?? "" });
                             saveGoal.reset();
                           }}><Pencil /></Button>
                           <Button type="button" variant="ghost" size="icon" aria-label={`${t("delete")} ${goal.name}`} disabled={deleteGoal.isPending} onClick={() => {
@@ -402,7 +473,15 @@ export function FinancialSummary({
                       <div className="mt-2 h-2 overflow-hidden rounded-full bg-zinc-100" role="progressbar" aria-label={goal.name} aria-valuenow={Math.round(progress)} aria-valuemin={0} aria-valuemax={100}>
                         <div className="h-full rounded-full transition-[width] duration-300" style={{ width: `${progress}%`, backgroundColor: goal.category_color }} />
                       </div>
-                      {goal.target_date && <p className="mt-2 text-xs text-zinc-500">{t("savingsGoalDeadline")}: {new Intl.DateTimeFormat(locale, { dateStyle: "medium" }).format(new Date(`${goal.target_date}T00:00:00`))}</p>}
+                      <p className="mt-2 text-xs text-zinc-500">
+                        {t("monthlySavingsContribution")}: {goalMoney.format(goal.monthly_contribution_minor / 100)}
+                        {goal.monthly_contribution_minor > 0 && goal.progress_minor < goal.target_minor && <>
+                          <span className="px-1 text-zinc-300">·</span>{t("estimatedCompletion")}: {estimatedDate
+                            ? new Intl.DateTimeFormat(locale, { month: "short", year: "numeric" }).format(estimatedDate)
+                            : t("estimatedBeyondHorizon")}
+                        </>}
+                        {goal.target_date && <><span className="px-1 text-zinc-300">·</span>{t("savingsGoalDeadline")}: {new Intl.DateTimeFormat(locale, { dateStyle: "medium" }).format(new Date(`${goal.target_date}T00:00:00`))}</>}
+                      </p>
                     </article>;
                   })}
                 </div>}

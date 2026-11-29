@@ -78,6 +78,7 @@ pub(in crate::infrastructure::http) async fn list_financial_transactions(
                 category_id: query.category_id,
                 tag: query.tag,
                 unclassified_only: query.unclassified.unwrap_or(false),
+                unreconciled_only: query.unreconciled.unwrap_or(false),
                 date_from: query.date_from,
                 date_to: query.date_to,
                 page: query.page.unwrap_or(1),

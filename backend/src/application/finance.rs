@@ -12,9 +12,9 @@ use crate::domain::finance::{
     FinanceRepository, FinanceRuleError, FinancialAccount, FinancialAlertSettings,
     FinancialAlertSnapshot, FinancialReport, FinancialReportFilters, FinancialTransaction,
     ImportTransactionOutcome, MonthOverview, RecurrenceFrequency, RecurringTransaction,
-    SavingsGoal, TransactionClassificationRule, TransactionDraft, TransactionFilters,
-    TransactionPage, Workspace, calculate_financial_alerts, currency, project_debt_plan,
-    validate_color, validate_name,
+    SavingsGoal, SavingsGoalDraft, TransactionClassificationRule, TransactionDraft,
+    TransactionFilters, TransactionPage, Workspace, calculate_financial_alerts, currency,
+    project_debt_plan, validate_color, validate_name,
 };
 
 #[derive(Debug, Error)]
@@ -254,8 +254,13 @@ impl FinanceService {
             .financial_alert_settings(user_id)
             .await
             .map_err(internal)?;
-        calculate_financial_alerts(&overview, &accounts, &settings)
-            .ok_or(FinanceError::InvalidInput)
+        let snapshot = calculate_financial_alerts(&overview, &accounts, &settings)
+            .ok_or(FinanceError::InvalidInput)?;
+        self.repository
+            .sync_financial_alert_notifications(user_id, month, &snapshot)
+            .await
+            .map_err(internal)?;
+        Ok(snapshot)
     }
 
     pub async fn create_account(
@@ -821,18 +826,15 @@ impl FinanceService {
     pub async fn create_savings_goal(
         &self,
         user_id: Uuid,
-        name: &str,
-        category_id: Uuid,
-        target_minor: i64,
-        target_date: Option<NaiveDate>,
+        mut draft: SavingsGoalDraft,
     ) -> Result<SavingsGoal, FinanceError> {
-        let name = validate_name(name).map_err(invalid_rule)?;
-        if target_minor <= 0 {
+        draft.name = validate_name(&draft.name).map_err(invalid_rule)?;
+        if draft.target_minor <= 0 || draft.monthly_contribution_minor < 0 {
             return Err(FinanceError::InvalidInput);
         }
         self.workspace(user_id).await?;
         self.repository
-            .create_savings_goal(user_id, &name, category_id, target_minor, target_date)
+            .create_savings_goal(user_id, &draft)
             .await
             .map_err(internal)?
             .ok_or(FinanceError::InvalidInput)
@@ -842,25 +844,15 @@ impl FinanceService {
         &self,
         user_id: Uuid,
         goal_id: Uuid,
-        name: &str,
-        category_id: Uuid,
-        target_minor: i64,
-        target_date: Option<NaiveDate>,
+        mut draft: SavingsGoalDraft,
     ) -> Result<SavingsGoal, FinanceError> {
-        let name = validate_name(name).map_err(invalid_rule)?;
-        if target_minor <= 0 {
+        draft.name = validate_name(&draft.name).map_err(invalid_rule)?;
+        if draft.target_minor <= 0 || draft.monthly_contribution_minor < 0 {
             return Err(FinanceError::InvalidInput);
         }
         self.workspace(user_id).await?;
         self.repository
-            .update_savings_goal(
-                user_id,
-                goal_id,
-                &name,
-                category_id,
-                target_minor,
-                target_date,
-            )
+            .update_savings_goal(user_id, goal_id, &draft)
             .await
             .map_err(internal)?
             .ok_or(FinanceError::NotFound)
@@ -1327,6 +1319,15 @@ mod tests {
             Ok(true)
         }
 
+        async fn sync_financial_alert_notifications(
+            &self,
+            _user_id: Uuid,
+            _month: NaiveDate,
+            _snapshot: &crate::domain::finance::FinancialAlertSnapshot,
+        ) -> anyhow::Result<()> {
+            Ok(())
+        }
+
         async fn month_overview(
             &self,
             _user_id: Uuid,
@@ -1521,10 +1522,7 @@ mod tests {
         async fn create_savings_goal(
             &self,
             _user_id: Uuid,
-            _name: &str,
-            _category_id: Uuid,
-            _target_minor: i64,
-            _target_date: Option<NaiveDate>,
+            _draft: &SavingsGoalDraft,
         ) -> anyhow::Result<Option<SavingsGoal>> {
             Ok(None)
         }
@@ -1533,10 +1531,7 @@ mod tests {
             &self,
             _user_id: Uuid,
             _goal_id: Uuid,
-            _name: &str,
-            _category_id: Uuid,
-            _target_minor: i64,
-            _target_date: Option<NaiveDate>,
+            _draft: &SavingsGoalDraft,
         ) -> anyhow::Result<Option<SavingsGoal>> {
             Ok(None)
         }
@@ -1694,6 +1689,7 @@ mod tests {
                     account_id: None,
                     category_id: None,
                     unclassified_only: false,
+                    unreconciled_only: false,
                     date_from: Some(NaiveDate::from_ymd_opt(2026, 11, 1).unwrap()),
                     date_to: Some(NaiveDate::from_ymd_opt(2026, 11, 30).unwrap()),
                     page: 2,
@@ -1715,6 +1711,7 @@ mod tests {
             account_id: None,
             category_id: None,
             unclassified_only: false,
+            unreconciled_only: false,
             date_from: Some(NaiveDate::from_ymd_opt(2026, 11, 20).unwrap()),
             date_to: Some(NaiveDate::from_ymd_opt(2026, 11, 10).unwrap()),
             page: 1,

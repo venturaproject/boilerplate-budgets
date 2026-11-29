@@ -88,6 +88,16 @@ fn notification_from_row(row: &PgRow) -> anyhow::Result<Notification> {
             occurred_on: payload_string(&payload, "occurred_on"),
             next_due_on: payload_string(&payload, "next_due_on"),
             month: payload_string(&payload, "month"),
+            planned_minor: payload
+                .get("planned_minor")
+                .and_then(serde_json::Value::as_i64),
+            threshold_minor: payload
+                .get("threshold_minor")
+                .and_then(serde_json::Value::as_i64),
+            percent_used: payload
+                .get("percent_used")
+                .and_then(serde_json::Value::as_u64)
+                .and_then(|value| u32::try_from(value).ok()),
         },
         created_at: row.try_get("created_at")?,
         read_at: row.try_get("read_at")?,

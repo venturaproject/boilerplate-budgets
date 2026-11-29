@@ -1,5 +1,5 @@
 import { useRef, useState } from "react";
-import { ArrowLeft, FileUp } from "lucide-react";
+import { ArrowLeft, FileUp, Trash2 } from "lucide-react";
 import { toast } from "sonner";
 import type { BudgetCategory, FinancialAccount } from "../types";
 import { useI18n, type MessageKey } from "../i18n";
@@ -12,6 +12,7 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from ".
 
 type CsvField = "date" | "type" | "account" | "category" | "amount" | "destination" | "note";
 type CsvMapping = Record<CsvField, string>;
+type CsvImportProfile = { name: string; columns: Partial<Record<CsvField, string>> };
 
 const NO_COLUMN = "none";
 const requiredFields: CsvField[] = ["date", "type", "account", "amount", "note"];
@@ -86,7 +87,8 @@ function signature(row: Pick<ImportRow, "date" | "kind" | "account" | "category"
   return [row.date, row.kind, row.account.id, row.category?.id ?? "", row.transferAccount?.id ?? "", row.amountMinor, row.note.trim().toLowerCase()].join("|");
 }
 
-export function TransactionImportPage({ accounts, categories, currency, onBack, onFindDuplicates, onImport }: {
+export function TransactionImportPage({ accountId, accounts, categories, currency, onBack, onFindDuplicates, onImport }: {
+  accountId: string;
   accounts: FinancialAccount[];
   categories: BudgetCategory[];
   currency: string;
@@ -100,13 +102,26 @@ export function TransactionImportPage({ accounts, categories, currency, onBack, 
   const [headers, setHeaders] = useState<string[]>([]);
   const [rawRows, setRawRows] = useState<string[][]>([]);
   const [mapping, setMapping] = useState<CsvMapping | null>(null);
+  const [profiles, setProfiles] = useState<CsvImportProfile[]>(() => {
+    try {
+      const stored = localStorage.getItem(`csv-import-profiles:${accountId}`);
+      const parsed: unknown = stored ? JSON.parse(stored) : [];
+      return Array.isArray(parsed)
+        ? parsed.filter((item): item is CsvImportProfile => Boolean(item && typeof item.name === "string" && item.columns && typeof item.columns === "object"))
+        : [];
+    } catch {
+      return [];
+    }
+  });
+  const [profileName, setProfileName] = useState("");
+  const [selectedProfile, setSelectedProfile] = useState("");
   const [previewReady, setPreviewReady] = useState(false);
   const [busy, setBusy] = useState(false);
   const [message, setMessage] = useState("");
   const [error, setError] = useState("");
 
   async function readFile(file?: File) {
-    setError(""); setMessage(""); setRows([]); setHeaders([]); setRawRows([]); setMapping(null); setPreviewReady(false);
+    setError(""); setMessage(""); setRows([]); setHeaders([]); setRawRows([]); setMapping(null); setSelectedProfile(""); setPreviewReady(false);
     if (!file) return;
     if (file.size > 2 * 1024 * 1024) { setError(t("csvTooLarge")); return; }
     try {
@@ -121,6 +136,48 @@ export function TransactionImportPage({ accounts, categories, currency, onBack, 
       setError(cause instanceof Error && cause.message in {
         invalidCsv: true, csvColumns: true, csvTooManyRows: true,
       } ? t(cause.message as "invalidCsv" | "csvColumns" | "csvTooManyRows") : t("csvReadFailed"));
+    }
+  }
+
+  function saveImportProfile() {
+    const name = profileName.trim();
+    if (!name || !mapping) return;
+    const columns = Object.fromEntries(csvFields.map((field) => {
+      const index = mapping[field] === NO_COLUMN ? -1 : Number(mapping[field]);
+      return [field, index >= 0 ? headers[index] ?? "" : ""];
+    })) as CsvImportProfile["columns"];
+    const next = [...profiles.filter((profile) => profile.name.toLocaleLowerCase() !== name.toLocaleLowerCase()), { name, columns }];
+    if (!persistProfiles(next)) return;
+    setSelectedProfile(name);
+    setProfileName("");
+  }
+
+  function applyImportProfile(name: string) {
+    setSelectedProfile(name);
+    const profile = profiles.find((item) => item.name === name);
+    if (!profile) return;
+    setMapping(Object.fromEntries(csvFields.map((field) => {
+      const header = profile.columns[field];
+      const index = header ? headers.findIndex((candidate) => normalizeHeader(candidate) === normalizeHeader(header)) : -1;
+      return [field, index < 0 ? NO_COLUMN : String(index)];
+    })) as CsvMapping);
+  }
+
+  function deleteImportProfile() {
+    const next = profiles.filter((profile) => profile.name !== selectedProfile);
+    if (!persistProfiles(next)) return;
+    setSelectedProfile("");
+  }
+
+  function persistProfiles(next: CsvImportProfile[]): boolean {
+    try {
+      localStorage.setItem(`csv-import-profiles:${accountId}`, JSON.stringify(next));
+      setProfiles(next);
+      setError("");
+      return true;
+    } catch {
+      setError(t("csvProfileSaveError"));
+      return false;
     }
   }
 
@@ -244,6 +301,25 @@ export function TransactionImportPage({ accounts, categories, currency, onBack, 
         </div>
         {headers.length > 0 && mapping && !previewReady && <section className="grid gap-4 rounded-lg border border-zinc-200 bg-zinc-50 p-4">
           <div><h3 className="text-sm font-semibold">{t("csvMapColumns")}</h3><p className="mt-1 text-xs text-zinc-500">{t("csvMappingDescription")}</p></div>
+          <div className="grid gap-2 rounded-md border border-zinc-200 bg-white p-3 sm:grid-cols-[minmax(0,1fr)_minmax(0,1fr)_auto_auto] sm:items-end">
+            <div className="grid gap-1.5">
+              <Label htmlFor="csv-import-profile-select">{t("csvImportProfiles")}</Label>
+              <Select value={selectedProfile || "none"} onValueChange={(value) => value === "none" ? setSelectedProfile("") : applyImportProfile(value)}>
+                <SelectTrigger id="csv-import-profile-select"><SelectValue /></SelectTrigger>
+                <SelectContent>
+                  <SelectItem value="none">{t("selectCsvProfile")}</SelectItem>
+                  {profiles.map((profile) => <SelectItem key={profile.name} value={profile.name}>{profile.name}</SelectItem>)}
+                </SelectContent>
+              </Select>
+            </div>
+            <div className="grid gap-1.5">
+              <Label htmlFor="csv-import-profile-name">{t("csvImportProfileName")}</Label>
+              <input id="csv-import-profile-name" maxLength={60} value={profileName} onChange={(event) => setProfileName(event.target.value)} className="h-9 rounded-md border border-zinc-200 bg-white px-3 text-sm" />
+            </div>
+            <Button type="button" variant="outline" disabled={!profileName.trim()} onClick={saveImportProfile}>{t("saveCsvProfile")}</Button>
+            <Button type="button" variant="ghost" disabled={!selectedProfile} aria-label={t("deleteCsvProfile")} onClick={deleteImportProfile}><Trash2 />{t("deleteCsvProfile")}</Button>
+          </div>
+          <p className="text-xs text-zinc-500">{t("csvProfilesBrowserOnly")}</p>
           <div className="grid gap-3 sm:grid-cols-2">
             {csvFields.map((field) => <div className="grid gap-1.5" key={field}>
               <Label htmlFor={`csv-map-${field}`}>{t(`csvField${field[0].toUpperCase()}${field.slice(1)}` as MessageKey)}{requiredFields.includes(field) ? " *" : ""}</Label>

@@ -3,8 +3,10 @@ use boilerplate_budgets::{
     domain::{
         budget::{Currency, TransactionKind},
         finance::{
-            DebtDraft, FinanceRepository, FinancialReportFilters, ImportTransactionOutcome,
-            RecurrenceFrequency, TransactionDraft, TransactionFilters, TransactionSortField,
+            AccountBalanceAlert, BudgetThresholdAlert, DebtDraft, FinanceRepository,
+            FinancialAlertSnapshot, FinancialReportFilters, ImportTransactionOutcome,
+            RecurrenceFrequency, SavingsGoalDraft, TransactionDraft, TransactionFilters,
+            TransactionSortField,
         },
     },
     infrastructure::persistence::postgres_finance::PostgresFinanceRepository,
@@ -63,10 +65,13 @@ async fn savings_goals_track_category_contributions_and_are_workspace_scoped(poo
     let goal = repository
         .create_savings_goal(
             user_id,
-            "Trip",
-            savings.id,
-            200_000,
-            Some(NaiveDate::from_ymd_opt(2027, 6, 1).unwrap()),
+            &SavingsGoalDraft {
+                name: "Trip".into(),
+                category_id: savings.id,
+                target_minor: 200_000,
+                monthly_contribution_minor: 10_000,
+                target_date: Some(NaiveDate::from_ymd_opt(2027, 6, 1).unwrap()),
+            },
         )
         .await
         .unwrap()
@@ -94,6 +99,7 @@ async fn savings_goals_track_category_contributions_and_are_workspace_scoped(poo
     assert_eq!(goals.len(), 1);
     assert_eq!(goals[0].id, goal.id);
     assert_eq!(goals[0].progress_minor, 25_000);
+    assert_eq!(goals[0].monthly_contribution_minor, 10_000);
     assert_eq!(goals[0].currency.code(), "EUR");
     assert!(
         repository
@@ -104,10 +110,112 @@ async fn savings_goals_track_category_contributions_and_are_workspace_scoped(poo
     );
     assert!(
         repository
-            .create_savings_goal(other_user_id, "Unauthorized", savings.id, 10_000, None)
+            .create_savings_goal(
+                other_user_id,
+                &SavingsGoalDraft {
+                    name: "Unauthorized".into(),
+                    category_id: savings.id,
+                    target_minor: 10_000,
+                    monthly_contribution_minor: 0,
+                    target_date: None,
+                },
+            )
             .await
             .unwrap()
             .is_none()
+    );
+}
+
+#[sqlx::test(migrations = "./migrations")]
+#[ignore = "requires PostgreSQL; run inside the Compose API container with --ignored"]
+async fn financial_alert_notifications_are_deduplicated_and_reactivate_after_resolution(
+    pool: PgPool,
+) {
+    let repository = PostgresFinanceRepository::new(pool.clone());
+    let notifications = PostgresNotificationRepository::new(pool.clone());
+    let (user_id, _) = create_user_workspace(&pool, "financial-alert").await;
+    let (other_user_id, _) = create_user_workspace(&pool, "other-alert").await;
+    let account = repository
+        .create_account(user_id, "Checking", &Currency::new("EUR").unwrap(), 0)
+        .await
+        .unwrap()
+        .unwrap();
+    let category = repository
+        .create_category(user_id, "Dining", crate_kind("expense"), "#558866", None)
+        .await
+        .unwrap()
+        .unwrap();
+    let month = NaiveDate::from_ymd_opt(2026, 11, 1).unwrap();
+    let active = FinancialAlertSnapshot {
+        budget_warning_percent: 80,
+        budget_alerts: vec![BudgetThresholdAlert {
+            category_id: category.id,
+            category_name: category.name,
+            color: category.color,
+            planned_minor: 10_000,
+            spent_minor: 8_500,
+            percent_used: 85,
+        }],
+        low_balance_alerts: vec![AccountBalanceAlert {
+            account_id: account.id,
+            account_name: account.name,
+            currency: account.currency,
+            balance_minor: 5_000,
+            threshold_minor: 10_000,
+        }],
+    };
+    let resolved = FinancialAlertSnapshot {
+        budget_warning_percent: 80,
+        budget_alerts: Vec::new(),
+        low_balance_alerts: Vec::new(),
+    };
+
+    repository
+        .sync_financial_alert_notifications(user_id, month, &active)
+        .await
+        .unwrap();
+    repository
+        .sync_financial_alert_notifications(user_id, month, &active)
+        .await
+        .unwrap();
+    let count_alerts = |items: &[boilerplate_budgets::domain::notifications::Notification]| {
+        items
+            .iter()
+            .filter(|notice| notice.event_type.starts_with("financial_alert."))
+            .count()
+    };
+    assert_eq!(
+        count_alerts(&notifications.list_for_user(user_id).await.unwrap()),
+        2
+    );
+    assert_eq!(
+        count_alerts(&notifications.list_for_user(other_user_id).await.unwrap()),
+        0
+    );
+
+    repository
+        .sync_financial_alert_notifications(user_id, month, &resolved)
+        .await
+        .unwrap();
+    repository
+        .sync_financial_alert_notifications(user_id, month, &active)
+        .await
+        .unwrap();
+    let notices = notifications.list_for_user(user_id).await.unwrap();
+    assert_eq!(count_alerts(&notices), 4);
+    assert_eq!(
+        notices
+            .iter()
+            .filter(|notice| notice.event_type == "financial_alert.budget_threshold")
+            .count(),
+        2
+    );
+    assert_eq!(
+        notices
+            .iter()
+            .filter(|notice| notice.event_type == "financial_alert.low_balance")
+            .count(),
+        2
     );
 }
 
@@ -177,6 +285,7 @@ async fn unclassified_transactions_are_listed_and_suggestions_are_reviewable(poo
         account_id: None,
         category_id: None,
         unclassified_only: true,
+        unreconciled_only: false,
         date_from: None,
         date_to: None,
         page: 1,
@@ -324,6 +433,7 @@ async fn classification_rules_suggest_only_unambiguous_workspace_categories(pool
         account_id: None,
         category_id: None,
         unclassified_only: true,
+        unreconciled_only: false,
         date_from: None,
         date_to: None,
         page: 1,
@@ -707,6 +817,7 @@ async fn finance_repository_scopes_persists_filters_and_recalculates_balances(po
                 account_id: Some(main.id),
                 category_id: Some(rent.id),
                 unclassified_only: false,
+                unreconciled_only: false,
                 date_from: Some(first_date),
                 date_to: Some(first_date),
                 page: 1,
@@ -732,6 +843,7 @@ async fn finance_repository_scopes_persists_filters_and_recalculates_balances(po
                 account_id: None,
                 category_id: None,
                 unclassified_only: false,
+                unreconciled_only: false,
                 date_from: None,
                 date_to: None,
                 page: 1,
@@ -763,6 +875,7 @@ async fn finance_repository_scopes_persists_filters_and_recalculates_balances(po
                 account_id: None,
                 category_id: None,
                 unclassified_only: false,
+                unreconciled_only: false,
                 date_from: None,
                 date_to: None,
                 page: 1,
@@ -944,6 +1057,7 @@ async fn finance_repository_scopes_persists_filters_and_recalculates_balances(po
                 account_id: None,
                 category_id: None,
                 unclassified_only: false,
+                unreconciled_only: false,
                 date_from: None,
                 date_to: None,
                 page: 1,
@@ -999,6 +1113,7 @@ async fn finance_repository_scopes_persists_filters_and_recalculates_balances(po
                     account_id: None,
                     category_id: None,
                     unclassified_only: false,
+                    unreconciled_only: false,
                     date_from: None,
                     date_to: None,
                     page: 1,
@@ -1707,6 +1822,7 @@ async fn transaction_tags_persist_filter_and_remain_workspace_scoped(pool: PgPoo
         category_id: None,
         tag: Some("holiday".into()),
         unclassified_only: false,
+        unreconciled_only: false,
         date_from: None,
         date_to: None,
         page: 1,
@@ -1723,6 +1839,25 @@ async fn transaction_tags_persist_filter_and_remain_workspace_scoped(pool: PgPoo
         .remove(0);
     assert_eq!(listed.tags, vec!["Family", "Holiday"]);
     assert!(listed.reconciled);
+    assert!(
+        repository
+            .set_transactions_reconciled(user_id, &[created.id], false)
+            .await
+            .unwrap()
+    );
+    let unreconciled = repository
+        .list_transactions(
+            user_id,
+            &TransactionFilters {
+                unreconciled_only: true,
+                ..filters.clone()
+            },
+        )
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(unreconciled.total, 1);
+    assert_eq!(unreconciled.items[0].id, created.id);
     assert_eq!(
         repository
             .list_transactions(other_user_id, &filters)

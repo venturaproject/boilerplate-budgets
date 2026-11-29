@@ -38,8 +38,9 @@ use crate::{
         finance::{
             BudgetCategory, Debt, DebtDraft, DebtPlan, DebtRepaymentStrategy, FinancialAccount,
             FinancialReport, FinancialReportFilters, FinancialTransaction, MonthOverview,
-            RecurrenceFrequency, RecurringTransaction, SavingsGoal, TransactionClassificationRule,
-            TransactionDraft, TransactionFilters, TransactionPage, TransactionSortField, Workspace,
+            RecurrenceFrequency, RecurringTransaction, SavingsGoal, SavingsGoalDraft,
+            TransactionClassificationRule, TransactionDraft, TransactionFilters, TransactionPage,
+            TransactionSortField, Workspace,
         },
         notifications::{Notification, NotificationPayload},
     },
@@ -192,6 +193,12 @@ struct NotificationPayloadResponse {
     next_due_on: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     month: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    planned_minor: Option<i64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    threshold_minor: Option<i64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    percent_used: Option<u32>,
 }
 
 impl From<NotificationPayload> for NotificationPayloadResponse {
@@ -205,6 +212,9 @@ impl From<NotificationPayload> for NotificationPayloadResponse {
             occurred_on: payload.occurred_on,
             next_due_on: payload.next_due_on,
             month: payload.month,
+            planned_minor: payload.planned_minor,
+            threshold_minor: payload.threshold_minor,
+            percent_used: payload.percent_used,
         }
     }
 }
@@ -394,6 +404,8 @@ struct SaveSavingsGoal {
     name: String,
     category_id: Uuid,
     target_minor: i64,
+    #[serde(default)]
+    monthly_contribution_minor: i64,
     target_date: Option<NaiveDate>,
 }
 
@@ -507,6 +519,7 @@ struct TransactionListQuery {
     category_id: Option<Uuid>,
     tag: Option<String>,
     unclassified: Option<bool>,
+    unreconciled: Option<bool>,
     date_from: Option<NaiveDate>,
     date_to: Option<NaiveDate>,
     page: Option<u32>,
@@ -648,6 +661,7 @@ struct SavingsGoalResponse {
     category_name: String,
     category_color: String,
     target_minor: i64,
+    monthly_contribution_minor: i64,
     progress_minor: i64,
     target_date: Option<NaiveDate>,
     currency: String,
@@ -662,6 +676,7 @@ impl From<SavingsGoal> for SavingsGoalResponse {
             category_name: goal.category_name,
             category_color: goal.category_color,
             target_minor: goal.target_minor,
+            monthly_contribution_minor: goal.monthly_contribution_minor,
             progress_minor: goal.progress_minor,
             target_date: goal.target_date,
             currency: goal.currency.code().to_owned(),

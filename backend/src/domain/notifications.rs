@@ -11,6 +11,9 @@ pub struct NotificationPayload {
     pub occurred_on: Option<String>,
     pub next_due_on: Option<String>,
     pub month: Option<String>,
+    pub planned_minor: Option<i64>,
+    pub threshold_minor: Option<i64>,
+    pub percent_used: Option<u32>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]

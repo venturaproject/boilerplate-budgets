@@ -7,11 +7,11 @@ use crate::domain::{
     finance::{
         AccountBalanceThreshold, AccountReportLine, BudgetCategory, BudgetCurrencyContext,
         BudgetPlanLine, CategoryKind, CategoryReportLine, Debt, DebtDraft, FinanceRepository,
-        FinancialAccount, FinancialAlertSettings, FinancialReport, FinancialReportFilters,
-        FinancialTransaction, ImportTransactionOutcome, MonthOverview, MonthlyReportLine,
-        RecurrenceFrequency, RecurringTransaction, SavingsGoal, TransactionClassificationRule,
-        TransactionCreation, TransactionDraft, TransactionFilters, TransactionPage,
-        TransactionSortField, Workspace,
+        FinancialAccount, FinancialAlertSettings, FinancialAlertSnapshot, FinancialReport,
+        FinancialReportFilters, FinancialTransaction, ImportTransactionOutcome, MonthOverview,
+        MonthlyReportLine, RecurrenceFrequency, RecurringTransaction, SavingsGoal,
+        SavingsGoalDraft, TransactionClassificationRule, TransactionCreation, TransactionDraft,
+        TransactionFilters, TransactionPage, TransactionSortField, Workspace,
     },
 };
 
@@ -634,6 +634,99 @@ impl FinanceRepository for PostgresFinanceRepository {
         Ok(true)
     }
 
+    async fn sync_financial_alert_notifications(
+        &self,
+        user_id: Uuid,
+        month: NaiveDate,
+        snapshot: &FinancialAlertSnapshot,
+    ) -> anyhow::Result<()> {
+        let Some(workspace) = self.workspace_for_user(user_id).await? else {
+            return Ok(());
+        };
+        let mut tx = self.pool.begin().await?;
+        let budget_ids = snapshot
+            .budget_alerts
+            .iter()
+            .map(|alert| alert.category_id)
+            .collect::<Vec<_>>();
+        let account_ids = snapshot
+            .low_balance_alerts
+            .iter()
+            .map(|alert| alert.account_id)
+            .collect::<Vec<_>>();
+
+        for alert in &snapshot.budget_alerts {
+            let transitioned = sqlx::query_scalar::<_, Uuid>(
+                "INSERT INTO financial_alert_states(workspace_id,alert_type,entity_id,month,is_active) VALUES($1,'budget_threshold',$2,$3,TRUE) ON CONFLICT(workspace_id,alert_type,entity_id,month) DO UPDATE SET is_active=TRUE,updated_at=now() WHERE financial_alert_states.is_active=FALSE RETURNING entity_id",
+            )
+            .bind(workspace.id)
+            .bind(alert.category_id)
+            .bind(month)
+            .fetch_optional(&mut *tx)
+            .await?
+            .is_some();
+            if transitioned {
+                let payload = serde_json::json!({
+                    "name": alert.category_name,
+                    "month": month.to_string(),
+                    "amount_minor": alert.spent_minor,
+                    "planned_minor": alert.planned_minor,
+                    "percent_used": alert.percent_used,
+                    "currency": workspace.base_currency.code(),
+                });
+                sqlx::query(
+                    "INSERT INTO notifications(recipient_user_id,workspace_id,event_type,entity_type,entity_id,payload) SELECT user_id,$1,'financial_alert.budget_threshold','financial_alert',$2,$3 FROM workspace_memberships WHERE workspace_id=$1",
+                )
+                .bind(workspace.id)
+                .bind(alert.category_id)
+                .bind(payload)
+                .execute(&mut *tx)
+                .await?;
+            }
+        }
+
+        for alert in &snapshot.low_balance_alerts {
+            let transitioned = sqlx::query_scalar::<_, Uuid>(
+                "INSERT INTO financial_alert_states(workspace_id,alert_type,entity_id,month,is_active) VALUES($1,'low_balance',$2,$3,TRUE) ON CONFLICT(workspace_id,alert_type,entity_id,month) DO UPDATE SET is_active=TRUE,updated_at=now() WHERE financial_alert_states.is_active=FALSE RETURNING entity_id",
+            )
+            .bind(workspace.id)
+            .bind(alert.account_id)
+            .bind(month)
+            .fetch_optional(&mut *tx)
+            .await?
+            .is_some();
+            if transitioned {
+                let payload = serde_json::json!({
+                    "name": alert.account_name,
+                    "month": month.to_string(),
+                    "amount_minor": alert.balance_minor,
+                    "currency": alert.currency.code(),
+                    "threshold_minor": alert.threshold_minor,
+                });
+                sqlx::query(
+                    "INSERT INTO notifications(recipient_user_id,workspace_id,event_type,entity_type,entity_id,payload) SELECT user_id,$1,'financial_alert.low_balance','financial_alert',$2,$3 FROM workspace_memberships WHERE workspace_id=$1",
+                )
+                .bind(workspace.id)
+                .bind(alert.account_id)
+                .bind(payload)
+                .execute(&mut *tx)
+                .await?;
+            }
+        }
+
+        sqlx::query(
+            "UPDATE financial_alert_states SET is_active=FALSE,updated_at=now() WHERE workspace_id=$1 AND month=$2 AND is_active=TRUE AND ((alert_type='budget_threshold' AND NOT(entity_id=ANY($3))) OR (alert_type='low_balance' AND NOT(entity_id=ANY($4))))",
+        )
+        .bind(workspace.id)
+        .bind(month)
+        .bind(budget_ids)
+        .bind(account_ids)
+        .execute(&mut *tx)
+        .await?;
+        tx.commit().await?;
+        Ok(())
+    }
+
     async fn month_overview(
         &self,
         user_id: Uuid,
@@ -1019,7 +1112,7 @@ impl FinanceRepository for PostgresFinanceRepository {
             .as_ref()
             .map(|query| format!("%{}%", query.replace('%', "\\%").replace('_', "\\_")));
         let count: i64 = sqlx::query_scalar(
-            "SELECT COUNT(*)::BIGINT FROM transactions t JOIN financial_accounts a ON a.id=t.account_id LEFT JOIN budget_categories c ON c.id=t.category_id LEFT JOIN financial_accounts d ON d.id=t.transfer_account_id WHERE t.workspace_id=$1 AND t.occurred_on >= $2 AND t.occurred_on < $3 AND ($4::text IS NULL OR t.kind=$4) AND ($5::uuid IS NULL OR t.account_id=$5 OR t.transfer_account_id=$5) AND ($6::uuid IS NULL OR t.category_id=$6) AND ($7::date IS NULL OR t.occurred_on >= $7) AND ($8::date IS NULL OR t.occurred_on <= $8) AND ($9::text IS NULL OR t.note ILIKE $9 OR c.name ILIKE $9 OR a.name ILIKE $9 OR d.name ILIKE $9) AND (NOT $10::BOOLEAN OR (t.category_id IS NULL AND t.kind IN ('income','expense'))) AND ($11::text IS NULL OR EXISTS(SELECT 1 FROM transaction_tag_assignments ta JOIN transaction_tags tag ON tag.id=ta.tag_id AND tag.workspace_id=ta.workspace_id WHERE ta.workspace_id=t.workspace_id AND ta.transaction_id=t.id AND lower(btrim(tag.name))=lower(btrim($11))))",
+            "SELECT COUNT(*)::BIGINT FROM transactions t JOIN financial_accounts a ON a.id=t.account_id LEFT JOIN budget_categories c ON c.id=t.category_id LEFT JOIN financial_accounts d ON d.id=t.transfer_account_id WHERE t.workspace_id=$1 AND t.occurred_on >= $2 AND t.occurred_on < $3 AND ($4::text IS NULL OR t.kind=$4) AND ($5::uuid IS NULL OR t.account_id=$5 OR t.transfer_account_id=$5) AND ($6::uuid IS NULL OR t.category_id=$6) AND ($7::date IS NULL OR t.occurred_on >= $7) AND ($8::date IS NULL OR t.occurred_on <= $8) AND ($9::text IS NULL OR t.note ILIKE $9 OR c.name ILIKE $9 OR a.name ILIKE $9 OR d.name ILIKE $9) AND (NOT $10::BOOLEAN OR (t.category_id IS NULL AND t.kind IN ('income','expense'))) AND ($11::text IS NULL OR EXISTS(SELECT 1 FROM transaction_tag_assignments ta JOIN transaction_tags tag ON tag.id=ta.tag_id AND tag.workspace_id=ta.workspace_id WHERE ta.workspace_id=t.workspace_id AND ta.transaction_id=t.id AND lower(btrim(tag.name))=lower(btrim($11)))) AND (NOT $12::BOOLEAN OR t.reconciled=FALSE)",
         )
         .bind(workspace.id)
         .bind(filters.month)
@@ -1032,6 +1125,7 @@ impl FinanceRepository for PostgresFinanceRepository {
         .bind(&search)
         .bind(filters.unclassified_only)
         .bind(&filters.tag)
+        .bind(filters.unreconciled_only)
         .fetch_one(&self.pool)
         .await?;
         let offset = i64::from(filters.page - 1) * i64::from(filters.page_size);
@@ -1053,7 +1147,7 @@ impl FinanceRepository for PostgresFinanceRepository {
             "t.occurred_on DESC,t.created_at DESC,t.id".to_owned()
         };
         let sql = format!(
-            "SELECT t.id,t.account_id,a.name AS account_name,t.category_id,c.name AS category_name,suggested.category_id AS suggested_category_id,suggested.category_name AS suggested_category_name,t.kind,t.amount_minor,t.currency,t.budget_amount_minor,t.budget_exchange_rate_scaled,t.occurred_on,t.note,t.transfer_account_id,d.name AS transfer_account_name FROM transactions t JOIN financial_accounts a ON a.id=t.account_id LEFT JOIN budget_categories c ON c.id=t.category_id LEFT JOIN financial_accounts d ON d.id=t.transfer_account_id LEFT JOIN LATERAL (SELECT h.category_id,candidate.name AS category_name FROM transactions h JOIN budget_categories candidate ON candidate.id=h.category_id AND candidate.archived_at IS NULL WHERE h.workspace_id=t.workspace_id AND h.kind=t.kind AND h.category_id IS NOT NULL AND t.category_id IS NULL AND t.kind IN ('income','expense') AND btrim(t.note)<>'' AND lower(btrim(h.note))=lower(btrim(t.note)) AND (SELECT COUNT(DISTINCT h2.category_id) FROM transactions h2 JOIN budget_categories c2 ON c2.id=h2.category_id AND c2.archived_at IS NULL WHERE h2.workspace_id=t.workspace_id AND h2.kind=t.kind AND lower(btrim(h2.note))=lower(btrim(t.note)))=1 ORDER BY h.occurred_on DESC,h.created_at DESC LIMIT 1) suggested ON TRUE WHERE t.workspace_id=$1 AND t.occurred_on >= $2 AND t.occurred_on < $3 AND ($4::text IS NULL OR t.kind=$4) AND ($5::uuid IS NULL OR t.account_id=$5 OR t.transfer_account_id=$5) AND ($6::uuid IS NULL OR t.category_id=$6) AND ($7::date IS NULL OR t.occurred_on >= $7) AND ($8::date IS NULL OR t.occurred_on <= $8) AND ($9::text IS NULL OR t.note ILIKE $9 OR c.name ILIKE $9 OR a.name ILIKE $9 OR d.name ILIKE $9) AND (NOT $10::BOOLEAN OR (t.category_id IS NULL AND t.kind IN ('income','expense'))) AND ($11::text IS NULL OR EXISTS(SELECT 1 FROM transaction_tag_assignments ta JOIN transaction_tags tag ON tag.id=ta.tag_id AND tag.workspace_id=ta.workspace_id WHERE ta.workspace_id=t.workspace_id AND ta.transaction_id=t.id AND lower(btrim(tag.name))=lower(btrim($11)))) ORDER BY {order_clause} LIMIT $12 OFFSET $13"
+            "SELECT t.id,t.account_id,a.name AS account_name,t.category_id,c.name AS category_name,suggested.category_id AS suggested_category_id,suggested.category_name AS suggested_category_name,t.kind,t.amount_minor,t.currency,t.budget_amount_minor,t.budget_exchange_rate_scaled,t.occurred_on,t.note,t.transfer_account_id,d.name AS transfer_account_name FROM transactions t JOIN financial_accounts a ON a.id=t.account_id LEFT JOIN budget_categories c ON c.id=t.category_id LEFT JOIN financial_accounts d ON d.id=t.transfer_account_id LEFT JOIN LATERAL (SELECT h.category_id,candidate.name AS category_name FROM transactions h JOIN budget_categories candidate ON candidate.id=h.category_id AND candidate.archived_at IS NULL WHERE h.workspace_id=t.workspace_id AND h.kind=t.kind AND h.category_id IS NOT NULL AND t.category_id IS NULL AND t.kind IN ('income','expense') AND btrim(t.note)<>'' AND lower(btrim(h.note))=lower(btrim(t.note)) AND (SELECT COUNT(DISTINCT h2.category_id) FROM transactions h2 JOIN budget_categories c2 ON c2.id=h2.category_id AND c2.archived_at IS NULL WHERE h2.workspace_id=t.workspace_id AND h2.kind=t.kind AND lower(btrim(h2.note))=lower(btrim(t.note)))=1 ORDER BY h.occurred_on DESC,h.created_at DESC LIMIT 1) suggested ON TRUE WHERE t.workspace_id=$1 AND t.occurred_on >= $2 AND t.occurred_on < $3 AND ($4::text IS NULL OR t.kind=$4) AND ($5::uuid IS NULL OR t.account_id=$5 OR t.transfer_account_id=$5) AND ($6::uuid IS NULL OR t.category_id=$6) AND ($7::date IS NULL OR t.occurred_on >= $7) AND ($8::date IS NULL OR t.occurred_on <= $8) AND ($9::text IS NULL OR t.note ILIKE $9 OR c.name ILIKE $9 OR a.name ILIKE $9 OR d.name ILIKE $9) AND (NOT $10::BOOLEAN OR (t.category_id IS NULL AND t.kind IN ('income','expense'))) AND ($11::text IS NULL OR EXISTS(SELECT 1 FROM transaction_tag_assignments ta JOIN transaction_tags tag ON tag.id=ta.tag_id AND tag.workspace_id=ta.workspace_id WHERE ta.workspace_id=t.workspace_id AND ta.transaction_id=t.id AND lower(btrim(tag.name))=lower(btrim($11)))) AND (NOT $12::BOOLEAN OR t.reconciled=FALSE) ORDER BY {order_clause} LIMIT $13 OFFSET $14"
         );
         // `order_clause` is built only from closed, static enum/value allowlists above;
         // all user-provided values remain bound parameters.
@@ -1069,6 +1163,7 @@ impl FinanceRepository for PostgresFinanceRepository {
             .bind(&search)
             .bind(filters.unclassified_only)
             .bind(&filters.tag)
+            .bind(filters.unreconciled_only)
             .bind(i64::from(filters.page_size))
             .bind(offset)
             .fetch_all(&self.pool)
@@ -1528,7 +1623,7 @@ impl FinanceRepository for PostgresFinanceRepository {
 
     async fn list_savings_goals(&self, user_id: Uuid) -> anyhow::Result<Vec<SavingsGoal>> {
         sqlx::query(
-            "SELECT g.id,g.name,g.category_id,c.name AS category_name,c.color AS category_color,g.target_minor,COALESCE(SUM(t.budget_amount_minor) FILTER (WHERE t.kind='expense'),0)::BIGINT AS progress_minor,g.target_date,w.base_currency AS currency FROM workspace_memberships m JOIN workspaces w ON w.id=m.workspace_id JOIN savings_goals g ON g.workspace_id=w.id JOIN budget_categories c ON c.id=g.category_id LEFT JOIN transactions t ON t.workspace_id=w.id AND t.category_id=g.category_id WHERE m.user_id=$1 GROUP BY g.id,c.id,w.id ORDER BY g.target_date NULLS LAST,g.name",
+            "SELECT g.id,g.name,g.category_id,c.name AS category_name,c.color AS category_color,g.target_minor,g.monthly_contribution_minor,COALESCE(SUM(t.budget_amount_minor) FILTER (WHERE t.kind='expense'),0)::BIGINT AS progress_minor,g.target_date,w.base_currency AS currency FROM workspace_memberships m JOIN workspaces w ON w.id=m.workspace_id JOIN savings_goals g ON g.workspace_id=w.id JOIN budget_categories c ON c.id=g.category_id LEFT JOIN transactions t ON t.workspace_id=w.id AND t.category_id=g.category_id WHERE m.user_id=$1 GROUP BY g.id,c.id,w.id ORDER BY g.target_date NULLS LAST,g.name",
         )
         .bind(user_id)
         .fetch_all(&self.pool)
@@ -1611,19 +1706,17 @@ impl FinanceRepository for PostgresFinanceRepository {
     async fn create_savings_goal(
         &self,
         user_id: Uuid,
-        name: &str,
-        category_id: Uuid,
-        target_minor: i64,
-        target_date: Option<NaiveDate>,
+        draft: &SavingsGoalDraft,
     ) -> anyhow::Result<Option<SavingsGoal>> {
         let id = sqlx::query_scalar::<_, Uuid>(
-            "INSERT INTO savings_goals(workspace_id,name,category_id,target_minor,target_date) SELECT m.workspace_id,$2,c.id,$4,$5 FROM workspace_memberships m JOIN budget_categories c ON c.workspace_id=m.workspace_id AND c.id=$3 AND c.kind='savings' AND c.archived_at IS NULL WHERE m.user_id=$1 AND NOT EXISTS(SELECT 1 FROM savings_goals g WHERE g.workspace_id=m.workspace_id AND g.category_id=c.id) RETURNING id",
+            "INSERT INTO savings_goals(workspace_id,name,category_id,target_minor,monthly_contribution_minor,target_date) SELECT m.workspace_id,$2,c.id,$4,$5,$6 FROM workspace_memberships m JOIN budget_categories c ON c.workspace_id=m.workspace_id AND c.id=$3 AND c.kind='savings' AND c.archived_at IS NULL WHERE m.user_id=$1 AND NOT EXISTS(SELECT 1 FROM savings_goals g WHERE g.workspace_id=m.workspace_id AND g.category_id=c.id) RETURNING id",
         )
         .bind(user_id)
-        .bind(name)
-        .bind(category_id)
-        .bind(target_minor)
-        .bind(target_date)
+        .bind(&draft.name)
+        .bind(draft.category_id)
+        .bind(draft.target_minor)
+        .bind(draft.monthly_contribution_minor)
+        .bind(draft.target_date)
         .fetch_optional(&self.pool)
         .await?;
         match id {
@@ -1636,20 +1729,18 @@ impl FinanceRepository for PostgresFinanceRepository {
         &self,
         user_id: Uuid,
         goal_id: Uuid,
-        name: &str,
-        category_id: Uuid,
-        target_minor: i64,
-        target_date: Option<NaiveDate>,
+        draft: &SavingsGoalDraft,
     ) -> anyhow::Result<Option<SavingsGoal>> {
         let id = sqlx::query_scalar::<_, Uuid>(
-            "UPDATE savings_goals g SET name=$3,category_id=c.id,target_minor=$5,target_date=$6 FROM workspace_memberships m JOIN budget_categories c ON c.workspace_id=m.workspace_id AND c.id=$4 AND c.kind='savings' AND c.archived_at IS NULL WHERE g.workspace_id=m.workspace_id AND m.user_id=$1 AND g.id=$2 AND NOT EXISTS(SELECT 1 FROM savings_goals other WHERE other.workspace_id=g.workspace_id AND other.category_id=c.id AND other.id<>g.id) RETURNING g.id",
+            "UPDATE savings_goals g SET name=$3,category_id=c.id,target_minor=$5,monthly_contribution_minor=$6,target_date=$7 FROM workspace_memberships m JOIN budget_categories c ON c.workspace_id=m.workspace_id AND c.id=$4 AND c.kind='savings' AND c.archived_at IS NULL WHERE g.workspace_id=m.workspace_id AND m.user_id=$1 AND g.id=$2 AND NOT EXISTS(SELECT 1 FROM savings_goals other WHERE other.workspace_id=g.workspace_id AND other.category_id=c.id AND other.id<>g.id) RETURNING g.id",
         )
         .bind(user_id)
         .bind(goal_id)
-        .bind(name)
-        .bind(category_id)
-        .bind(target_minor)
-        .bind(target_date)
+        .bind(&draft.name)
+        .bind(draft.category_id)
+        .bind(draft.target_minor)
+        .bind(draft.monthly_contribution_minor)
+        .bind(draft.target_date)
         .fetch_optional(&self.pool)
         .await?;
         match id {
@@ -1708,7 +1799,7 @@ async fn savings_goal_row(
     goal_id: Uuid,
 ) -> anyhow::Result<Option<SavingsGoal>> {
     let row = sqlx::query(
-        "SELECT g.id,g.name,g.category_id,c.name AS category_name,c.color AS category_color,g.target_minor,COALESCE(SUM(t.budget_amount_minor) FILTER (WHERE t.kind='expense'),0)::BIGINT AS progress_minor,g.target_date,w.base_currency AS currency FROM workspace_memberships m JOIN workspaces w ON w.id=m.workspace_id JOIN savings_goals g ON g.workspace_id=w.id JOIN budget_categories c ON c.id=g.category_id LEFT JOIN transactions t ON t.workspace_id=w.id AND t.category_id=g.category_id WHERE m.user_id=$1 AND g.id=$2 GROUP BY g.id,c.id,w.id",
+        "SELECT g.id,g.name,g.category_id,c.name AS category_name,c.color AS category_color,g.target_minor,g.monthly_contribution_minor,COALESCE(SUM(t.budget_amount_minor) FILTER (WHERE t.kind='expense'),0)::BIGINT AS progress_minor,g.target_date,w.base_currency AS currency FROM workspace_memberships m JOIN workspaces w ON w.id=m.workspace_id JOIN savings_goals g ON g.workspace_id=w.id JOIN budget_categories c ON c.id=g.category_id LEFT JOIN transactions t ON t.workspace_id=w.id AND t.category_id=g.category_id WHERE m.user_id=$1 AND g.id=$2 GROUP BY g.id,c.id,w.id",
     )
     .bind(user_id)
     .bind(goal_id)
@@ -1725,6 +1816,7 @@ fn savings_goal_from_row(row: &PgRow) -> anyhow::Result<SavingsGoal> {
         category_name: row.try_get("category_name")?,
         category_color: row.try_get("category_color")?,
         target_minor: row.try_get("target_minor")?,
+        monthly_contribution_minor: row.try_get("monthly_contribution_minor")?,
         progress_minor: row.try_get("progress_minor")?,
         target_date: row.try_get("target_date")?,
         currency: Currency::new(
