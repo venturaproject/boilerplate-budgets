@@ -9,6 +9,7 @@ functional reference; it does not reuse Econumo code.
 - [Technology stack](#stack)
 - [Architecture and guidelines](#architecture-and-guidelines)
 - [Features and product scope](#features-and-product-scope)
+- [Security review](docs/security.md)
 - [Installation and development](#installation-and-development)
   - [Quality checks](#quality-checks)
 - [Status and security notes](#status-and-security-notes)
